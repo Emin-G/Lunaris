@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application>
+        <provider
+            android:name=".devbridge.DevBridgeInitializer"
+            android:authorities="${applicationId}.devbridge"
+            android:exported="false" />
+        <receiver
+            android:name=".devbridge.InstallResultReceiver"
+            android:exported="false" />
+    </application>
+
+</manifest>

@@ -1,7 +1,16 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use(::load)
+}
+
+fun local(key: String, default: String = ""): String = localProperties.getProperty(key, default)
 
 android {
     namespace = "studio.arite.lunaris"
@@ -20,6 +29,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "BRIDGE_TOKEN", "\"${local("lunaris.bridge.token")}\"")
+            buildConfigField("String", "BRIDGE_ALLOW", "\"${local("lunaris.bridge.allow")}\"")
+            buildConfigField("int", "BRIDGE_PORT", local("lunaris.bridge.port", "7272"))
+        }
         release {
             isMinifyEnabled = false
         }
@@ -32,6 +46,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

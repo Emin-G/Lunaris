@@ -1,0 +1,346 @@
+package studio.arite.lunaris.devbridge
+
+import android.app.Activity
+import android.app.Application
+import android.app.PendingIntent
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.util.Log
+import android.view.PixelCopy
+import studio.arite.lunaris.BuildConfig
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.lang.ref.WeakReference
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+internal object DevBridge {
+    const val TAG = "LunarisBridge"
+
+    private lateinit var app: Application
+    @Volatile private var started = false
+    @Volatile private var current: WeakReference<Activity>? = null
+
+    private val pool = Executors.newCachedThreadPool()
+    private val killer = Executors.newSingleThreadScheduledExecutor()
+    private val copyHandler by lazy { Handler(HandlerThread("dev-bridge-copy").apply { start() }.looper) }
+
+    fun start(application: Application) {
+        if (started || BuildConfig.BRIDGE_TOKEN.isEmpty()) return
+        started = true
+        app = application
+        app.registerActivityLifecycleCallbacks(ActivityTracker)
+        thread(name = "dev-bridge", isDaemon = true) {
+            try {
+                serve()
+            } catch (e: IOException) {
+                Log.e(TAG, "bridge stopped", e)
+            }
+        }
+    }
+
+    private fun serve() {
+        val allowed = BuildConfig.BRIDGE_ALLOW.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        ServerSocket(BuildConfig.BRIDGE_PORT).use { server ->
+            Log.i(TAG, "listening on :${BuildConfig.BRIDGE_PORT}")
+            while (true) {
+                val socket = server.accept()
+                val remote = socket.inetAddress
+                val address = remote.hostAddress.orEmpty()
+                if (!remote.isLoopbackAddress && address !in allowed) {
+                    Log.w(TAG, "rejected $address")
+                    socket.close()
+                    continue
+                }
+                pool.execute { socket.use(::handle) }
+            }
+        }
+    }
+
+    private class Request(
+        val method: String,
+        val path: String,
+        val query: Map<String, String>,
+        val headers: Map<String, String>,
+        val length: Long,
+        val body: InputStream,
+    )
+
+    private fun handle(socket: Socket) {
+        val input = socket.getInputStream().buffered()
+        val out = socket.getOutputStream().buffered()
+        val req = readRequest(input) ?: return
+        try {
+            if (!authorized(req)) return respond(out, 401, "unauthorized\n")
+            if (req.headers["expect"].equals("100-continue", ignoreCase = true)) {
+                out.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                out.flush()
+            }
+            when (req.method to req.path) {
+                "GET" to "/ping" -> respond(out, 200, ping())
+                "POST" to "/exec" -> exec(req, out)
+                "GET" to "/file" -> download(req, out)
+                "PUT" to "/file" -> upload(req, out)
+                "GET" to "/screenshot" -> screenshot()
+                    ?.let { respond(out, 200, it, "image/png") }
+                    ?: respond(out, 503, "no visible activity\n")
+                "GET" to "/icon" -> respond(out, 200, icon(req), "image/png")
+                "PUT" to "/install", "POST" to "/install" -> respond(out, 200, install(req))
+                else -> respond(out, 404, "not found\n")
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "${req.method} ${req.path} failed", e)
+            runCatching { respond(out, 500, "${e.javaClass.simpleName}: ${e.message}\n") }
+        }
+    }
+
+    private fun authorized(req: Request): Boolean {
+        val given = req.headers["authorization"]?.removePrefix("Bearer ")?.trim() ?: return false
+        return MessageDigest.isEqual(given.toByteArray(), BuildConfig.BRIDGE_TOKEN.toByteArray())
+    }
+
+    private fun ping(): String =
+        "lunaris ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\n" +
+            "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}), " +
+            "${Build.SUPPORTED_ABIS.joinToString()}\n" +
+            "data: ${app.dataDir}\n"
+
+    private fun exec(req: Request, out: OutputStream) {
+        val command = req.body.readBytes().toString(Charsets.UTF_8)
+        val timeout = req.query["timeout"]?.toLongOrNull() ?: 120
+        val process = ProcessBuilder("sh", "-c", command)
+            .directory(app.dataDir)
+            .redirectErrorStream(true)
+            .apply {
+                environment()["HOME"] = app.filesDir.path
+                environment()["TMPDIR"] = app.cacheDir.path
+            }
+            .start()
+        process.outputStream.close()
+        val watchdog = killer.schedule({ process.destroyForcibly() }, timeout, TimeUnit.SECONDS)
+        try {
+            writeHead(out, 200, "text/plain; charset=utf-8", null)
+            val buffer = ByteArray(8192)
+            val stream = process.inputStream
+            while (true) {
+                val n = stream.read(buffer)
+                if (n < 0) break
+                out.write(buffer, 0, n)
+                out.flush()
+            }
+            out.write("\n[exit ${process.waitFor()}]\n".toByteArray())
+            out.flush()
+        } catch (e: IOException) {
+            process.destroyForcibly()
+        } finally {
+            watchdog.cancel(false)
+        }
+    }
+
+    private fun resolve(path: String?): File? = when {
+        path.isNullOrEmpty() -> null
+        path.startsWith("/") -> File(path)
+        else -> File(app.dataDir, path)
+    }
+
+    private fun download(req: Request, out: OutputStream) {
+        val file = resolve(req.query["path"]) ?: return respond(out, 400, "path required\n")
+        when {
+            file.isDirectory -> {
+                val listing = file.listFiles().orEmpty().sortedBy { it.name }.joinToString("") {
+                    if (it.isDirectory) "${it.name}/\n" else "${it.name}\t${it.length()}\n"
+                }
+                respond(out, 200, listing)
+            }
+            file.isFile -> {
+                writeHead(out, 200, "application/octet-stream", file.length())
+                file.inputStream().use { it.copyTo(out) }
+                out.flush()
+            }
+            else -> respond(out, 404, "no such file: $file\n")
+        }
+    }
+
+    private fun upload(req: Request, out: OutputStream) {
+        val file = resolve(req.query["path"]) ?: return respond(out, 400, "path required\n")
+        file.parentFile?.mkdirs()
+        val written = file.outputStream().use { req.body.copyTo(it) }
+        respond(out, 200, "wrote $written bytes to $file\n")
+    }
+
+    private fun screenshot(): ByteArray? {
+        val activity = current?.get() ?: return null
+        val latch = CountDownLatch(1)
+        var png: ByteArray? = null
+        Handler(Looper.getMainLooper()).post {
+            val window = activity.window
+            val view = window.decorView
+            if (view.width == 0 || view.height == 0) {
+                latch.countDown()
+                return@post
+            }
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            PixelCopy.request(window, bitmap, { result ->
+                if (result == PixelCopy.SUCCESS) {
+                    png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+                }
+                bitmap.recycle()
+                latch.countDown()
+            }, copyHandler)
+        }
+        latch.await(5, TimeUnit.SECONDS)
+        return png
+    }
+
+    private fun icon(req: Request): ByteArray {
+        val size = req.query["size"]?.toIntOrNull() ?: 192
+        val density = req.query["density"]?.toIntOrNull() ?: app.resources.displayMetrics.densityDpi
+        val info = app.packageManager.getApplicationInfo(app.packageName, 0)
+        val drawable = app.resources.getDrawableForDensity(info.icon, density, app.theme)
+            ?: error("no icon")
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        drawable.setBounds(0, 0, size, size)
+        drawable.draw(Canvas(bitmap))
+        return ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+    }
+
+    private fun install(req: Request): String {
+        if (req.length <= 0) return "empty body\n"
+        val installer = app.packageManager.packageInstaller
+        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+            setAppPackageName(app.packageName)
+            setSize(req.length)
+            if (Build.VERSION.SDK_INT >= 31) {
+                setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+        }
+        val id = installer.createSession(params)
+        installer.openSession(id).use { session ->
+            session.openWrite("base.apk", 0, req.length).use { out ->
+                req.body.copyTo(out)
+                session.fsync(out)
+            }
+            val intent = Intent(app, InstallResultReceiver::class.java)
+            val pending = PendingIntent.getBroadcast(
+                app, id, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
+            )
+            session.commit(pending.intentSender)
+        }
+        return "install session $id committed\n"
+    }
+
+    private fun readRequest(input: InputStream): Request? {
+        val parts = readLine(input)?.split(' ') ?: return null
+        if (parts.size < 2) return null
+        val headers = HashMap<String, String>()
+        while (true) {
+            val line = readLine(input) ?: return null
+            if (line.isEmpty()) break
+            val i = line.indexOf(':')
+            if (i > 0) headers[line.substring(0, i).trim().lowercase()] = line.substring(i + 1).trim()
+        }
+        val target = parts[1]
+        val q = target.indexOf('?')
+        val query = if (q < 0) emptyMap() else target.substring(q + 1).split('&').filter { it.isNotEmpty() }.associate {
+            val j = it.indexOf('=')
+            if (j < 0) decode(it) to "" else decode(it.substring(0, j)) to decode(it.substring(j + 1))
+        }
+        val length = headers["content-length"]?.toLongOrNull() ?: 0L
+        return Request(
+            method = parts[0],
+            path = if (q < 0) target else target.substring(0, q),
+            query = query,
+            headers = headers,
+            length = length,
+            body = LimitedInputStream(input, length),
+        )
+    }
+
+    private fun decode(s: String): String = URLDecoder.decode(s, "UTF-8")
+
+    private fun readLine(input: InputStream): String? {
+        val buf = ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (buf.size() == 0) null else buf.toString("ISO-8859-1")
+            if (b == '\n'.code) break
+            if (b != '\r'.code) buf.write(b)
+            if (buf.size() > 16384) return null
+        }
+        return buf.toString("ISO-8859-1")
+    }
+
+    private fun writeHead(out: OutputStream, code: Int, type: String, length: Long?) {
+        val reason = when (code) {
+            200 -> "OK"
+            400 -> "Bad Request"
+            401 -> "Unauthorized"
+            404 -> "Not Found"
+            503 -> "Service Unavailable"
+            else -> "Internal Server Error"
+        }
+        val head = buildString {
+            append("HTTP/1.1 $code $reason\r\nContent-Type: $type\r\nConnection: close\r\n")
+            if (length != null) append("Content-Length: $length\r\n")
+            append("\r\n")
+        }
+        out.write(head.toByteArray(Charsets.ISO_8859_1))
+    }
+
+    private fun respond(out: OutputStream, code: Int, body: String) =
+        respond(out, code, body.toByteArray(), "text/plain; charset=utf-8")
+
+    private fun respond(out: OutputStream, code: Int, body: ByteArray, type: String) {
+        writeHead(out, code, type, body.size.toLong())
+        out.write(body)
+        out.flush()
+    }
+
+    private class LimitedInputStream(private val inner: InputStream, private var left: Long) : InputStream() {
+        override fun read(): Int {
+            if (left <= 0) return -1
+            val b = inner.read()
+            if (b >= 0) left--
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (left <= 0) return -1
+            val n = inner.read(b, off, minOf(len.toLong(), left).toInt())
+            if (n > 0) left -= n
+            return n
+        }
+    }
+
+    private object ActivityTracker : Application.ActivityLifecycleCallbacks {
+        override fun onActivityResumed(activity: Activity) {
+            current = WeakReference(activity)
+        }
+
+        override fun onActivityDestroyed(activity: Activity) {
+            if (current?.get() === activity) current = null
+        }
+
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+    }
+}
