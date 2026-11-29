@@ -11,7 +11,7 @@ First targets: **MikuMikuDance** and **Synthesizer V Studio 2**.
 - ARM64 Wine/Proton with FEX-Emu as the ARM64EC/WoW64 translation module
 - DXVK / VKD3D-Proton on Turnip (Adreno) or the system Vulkan driver
 - Built-in Wayland compositor drawing straight to an Android `SurfaceView`
-- Native bridges for IME, clipboard, audio (AAudio), URLs and video encoding
+- Native bridges for IME, clipboard, audio (PulseAudio / AAudio), URLs and video encoding
 - Declarative JSON recipes for each supported program
 
 ## AI-assisted development
