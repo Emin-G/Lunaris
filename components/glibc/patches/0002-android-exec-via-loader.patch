@@ -1,16 +1,15 @@
-Android app exec: start glibc programs through the APK-shipped loader.
+Android app exec: route execve through Lunaris exec redirection.
 
-untrusted_app processes cannot execve app_data_file (W^X), but ld.so in the
-native library directory can map them. With LUNARIS_LD_SO set, execve of an
-aarch64 glibc program becomes "ld.so [--library-path P] --argv0 A prog ...".
-All exec paths (execv*, posix_spawn, system) go through __execve.
+untrusted_app processes cannot execve app_data_file (W^X), but loaders can
+map such files. The rules live in components/exec/lunaris_exec.h, which
+build.sh copies next to this file. All exec paths (execv*, posix_spawn,
+system) go through __execve.
 
 diff -ruN a/sysdeps/unix/sysv/linux/aarch64/execve.c b/sysdeps/unix/sysv/linux/aarch64/execve.c
 --- a/sysdeps/unix/sysv/linux/aarch64/execve.c
 +++ b/sysdeps/unix/sysv/linux/aarch64/execve.c
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,61 @@
 +/* execve for Android app processes.
-+   Copyright (C) 2026 The Lunaris Authors.
 +   This file is part of the GNU C Library.
 +
 +   The GNU C Library is free software; you can redistribute it and/or
@@ -27,100 +26,47 @@ diff -ruN a/sysdeps/unix/sysv/linux/aarch64/execve.c b/sysdeps/unix/sysv/linux/a
 +   License along with the GNU C Library; if not, see
 +   <https://www.gnu.org/licenses/>.  */
 +
-+/* App processes may not execve files from their data directory, but the
-+   dynamic loader shipped in the APK's native library directory can still
-+   map them.  When LUNARIS_LD_SO names that loader, glibc programs are
-+   started through it; everything else is executed directly.  */
-+
-+#include <elf.h>
 +#include <errno.h>
 +#include <fcntl.h>
-+#include <stdbool.h>
-+#include <stdlib.h>
-+#include <string.h>
 +#include <unistd.h>
-+#include <link.h>
 +#include <sysdep.h>
 +
-+static const char *
-+find_env (char *const envp[], const char *name)
++static long
++lx_sys_open (const char *path)
 +{
-+  size_t len = strlen (name);
-+  if (envp != NULL)
-+    for (char *const *e = envp; *e != NULL; e++)
-+      if (strncmp (*e, name, len) == 0 && (*e)[len] == '=')
-+        return *e + len + 1;
-+  return getenv (name);
++  return INTERNAL_SYSCALL_CALL (openat, AT_FDCWD, path, O_RDONLY | O_CLOEXEC);
 +}
 +
-+static bool
-+is_glibc_program (const char *path)
++static long
++lx_sys_pread (long fd, void *buf, size_t n, long off)
 +{
-+  static const char interp[] = "/lib/ld-linux-aarch64.so.1";
-+  long int fd = INTERNAL_SYSCALL_CALL (openat, AT_FDCWD, path,
-+                                       O_RDONLY | O_CLOEXEC);
-+  if (INTERNAL_SYSCALL_ERROR_P (fd))
-+    return false;
++  return INTERNAL_SYSCALL_CALL (pread64, fd, buf, n, off);
++}
 +
-+  bool found = false;
-+  ElfW(Ehdr) eh;
-+  if (INTERNAL_SYSCALL_CALL (pread64, fd, &eh, sizeof eh, 0)
-+      == (long int) sizeof eh
-+      && memcmp (eh.e_ident, ELFMAG, SELFMAG) == 0
-+      && eh.e_ident[EI_CLASS] == ELFCLASS64
-+      && eh.e_machine == EM_AARCH64
-+      && eh.e_phentsize == sizeof (ElfW(Phdr)))
-+    for (unsigned int i = 0; i < eh.e_phnum && i < 64; i++)
-+      {
-+        ElfW(Phdr) ph;
-+        if (INTERNAL_SYSCALL_CALL (pread64, fd, &ph, sizeof ph,
-+                                   eh.e_phoff + i * sizeof ph)
-+            != (long int) sizeof ph)
-+          break;
-+        if (ph.p_type == PT_INTERP)
-+          {
-+            char buf[sizeof interp];
-+            found = ph.p_filesz == sizeof interp
-+                    && INTERNAL_SYSCALL_CALL (pread64, fd, buf, sizeof buf,
-+                                              ph.p_offset)
-+                       == (long int) sizeof buf
-+                    && memcmp (buf, interp, sizeof buf) == 0;
-+            break;
-+          }
-+      }
-+
++static void
++lx_sys_close (long fd)
++{
 +  INTERNAL_SYSCALL_CALL (close, fd);
-+  return found;
 +}
++
++static long
++lx_sys_execve (const char *path, char *const argv[], char *const envp[])
++{
++  return INTERNAL_SYSCALL_CALL (execve, path, argv, envp);
++}
++
++static char **
++lx_environ (void)
++{
++  return __environ;
++}
++
++/* Provided by Lunaris (components/exec), copied in at build time.  */
++#include "lunaris_exec.h"
 +
 +int
 +__execve (const char *path, char *const argv[], char *const envp[])
 +{
-+  const char *ld_so = find_env (envp, "LUNARIS_LD_SO");
-+  if (ld_so != NULL && *ld_so != '\0' && path != NULL && argv != NULL
-+      && is_glibc_program (path))
-+    {
-+      const char *lib_path = find_env (envp, "LUNARIS_LD_LIBRARY_PATH");
-+      size_t argc = 0;
-+      while (argv[argc] != NULL)
-+        argc++;
-+
-+      const char *new_argv[argc + 7];
-+      size_t n = 0;
-+      new_argv[n++] = ld_so;
-+      if (lib_path != NULL && *lib_path != '\0')
-+        {
-+          new_argv[n++] = "--library-path";
-+          new_argv[n++] = lib_path;
-+        }
-+      new_argv[n++] = "--argv0";
-+      new_argv[n++] = argc > 0 ? argv[0] : path;
-+      new_argv[n++] = path;
-+      for (size_t i = 1; i < argc; i++)
-+        new_argv[n++] = argv[i];
-+      new_argv[n] = NULL;
-+      return INLINE_SYSCALL_CALL (execve, ld_so, new_argv, envp);
-+    }
-+  return INLINE_SYSCALL_CALL (execve, path, argv, envp);
++  return INLINE_SYSCALL_ERROR_RETURN_VALUE (-lx_execve_redirect (path, argv, envp, 0));
 +}
 +weak_alias (__execve, execve)

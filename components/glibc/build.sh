@@ -22,6 +22,7 @@ echo "$sha256  $tarball" | sha256sum -c -
 rm -rf "$src" "$build" "$out"
 tar -C "$work/src" -xf "$tarball"
 for p in "$here"/patches/*.patch; do patch -d "$src" -p1 --forward < "$p"; done
+cp "$here/../exec/lunaris_exec.h" "$src/sysdeps/unix/sysv/linux/aarch64/"
 
 mkdir -p "$build"
 cd "$build"
@@ -34,5 +35,7 @@ cd "$build"
     --disable-nscd \
     --disable-timezone-tools \
     --without-selinux
-make -j"$(nproc)"
+# WSL2 stamps fresh files up to ~1 s in the future, which can trip make's
+# parallel relinking once; a second incremental pass settles it.
+make -j"$(nproc)" || make -j"$(nproc)"
 make install DESTDIR="$out"
