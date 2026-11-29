@@ -1,8 +1,9 @@
-Android app seccomp: skip set_robust_list and default rseq off.
+Android app seccomp: skip set_robust_list, default rseq off, accept via accept4.
 
-Both syscalls are trapped with SIGSYS in untrusted_app processes, which
-kills the process before main. glibc already copes with neither being
-available (robust lists are walked in userspace on thread exit).
+These syscalls are trapped with SIGSYS in untrusted_app processes, which
+kills the process. glibc already copes with neither set_robust_list nor
+rseq being available (robust lists are walked in userspace on thread
+exit), and accept is accept4 with no flags.
 
 diff -ruN a/sysdeps/nptl/_Fork.c b/sysdeps/nptl/_Fork.c
 --- a/sysdeps/nptl/_Fork.c
@@ -55,12 +56,13 @@ diff -ruN a/sysdeps/nptl/dl-tunables.list b/sysdeps/nptl/dl-tunables.list
 diff -ruN a/sysdeps/unix/sysv/linux/aarch64/kernel-features.h b/sysdeps/unix/sysv/linux/aarch64/kernel-features.h
 --- a/sysdeps/unix/sysv/linux/aarch64/kernel-features.h
 +++ b/sysdeps/unix/sysv/linux/aarch64/kernel-features.h
-@@ -21,3 +21,8 @@
+@@ -21,3 +21,9 @@
  
  #undef __ASSUME_CLONE_DEFAULT
  #define __ASSUME_CLONE_BACKWARDS 1
 +
-+/* The seccomp policy Android applies to app processes traps set_robust_list
-+   and rseq with SIGSYS instead of failing them.  */
++/* The seccomp policy Android applies to app processes traps syscalls bionic
++   never makes (set_robust_list, rseq, accept) with SIGSYS.  */
 +#define __ANDROID_APP_SECCOMP 1
 +#undef __ASSUME_SET_ROBUST_LIST
++#undef __ASSUME_ACCEPT_SYSCALL

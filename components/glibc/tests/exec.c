@@ -66,6 +66,16 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    char *want = realpath(self, NULL);
+    const char *links[] = {"/proc/self/exe", "/proc/thread-self/exe"};
+    for (int i = 0; i < 2; i++) {
+        char *got = realpath(links[i], NULL);
+        printf("%-21s %s (%s)\n", links[i], got && want && !strcmp(got, want) ? "ok" : "FAIL",
+               got ? got : "-");
+        free(got);
+    }
+    free(want);
+
     fflush(stdout);
     pid_t pid = fork();
     if (pid == 0) {
