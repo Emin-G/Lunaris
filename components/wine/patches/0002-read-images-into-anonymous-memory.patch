@@ -1,0 +1,15 @@
+Read PE images into anonymous memory; Android denies exec on modified file mappings.
+
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -2901,6 +2901,10 @@
+     SIZE_T align_mask = max( image_info->alignment - 1, page_mask );
+     INT_PTR delta;
+ 
++    /* Android refuses PROT_EXEC on file mappings that were written to (relocations),
++     * so read images into anonymous memory like images on removable media. */
++    removable = TRUE;
++
+     TRACE_(module)( "mapping PE file %s at %p-%p\n", debugstr_us(nt_name), ptr, ptr + total_size );
+ 
+     /* map the header */
