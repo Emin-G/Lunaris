@@ -116,7 +116,10 @@ androidComponents {
             ndkDirectory.set(androidComponents.sdkComponents.ndkDirectory)
             apiLevel.set(29)
         }
-        variant.sources.jniLibs?.addGeneratedSourceDirectory(task, NdkExecutables::outputDir)
+        variant.sources.jniLibs?.apply {
+            addGeneratedSourceDirectory(task, NdkExecutables::outputDir)
+            addStaticSourceDirectory("spike-libs")
+        }
     }
 }
 

@@ -31,3 +31,6 @@ Thumbs.db
 
 # Local design notes
 docs/
+
+# Third-party binaries staged for local spike builds
+app/spike-libs/
