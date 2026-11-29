@@ -1,4 +1,6 @@
 import java.util.Properties
+import javax.inject.Inject
+import org.gradle.process.ExecOperations
 
 plugins {
     alias(libs.plugins.android.application)
@@ -12,6 +14,52 @@ val localProperties = Properties().apply {
 
 fun local(key: String, default: String = ""): String = localProperties.getProperty(key, default)
 
+// Builds standalone executables named lib<name>.so so they land in nativeLibraryDir,
+// the only app location Android lets us exec from (W^X since targetSdk 29).
+abstract class NdkExecutables : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:Internal
+    abstract val ndkDirectory: DirectoryProperty
+
+    @get:Input
+    abstract val apiLevel: Property<Int>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val execOperations: ExecOperations
+
+    @TaskAction
+    fun build() {
+        val os = System.getProperty("os.name").lowercase()
+        val host = when {
+            os.startsWith("windows") -> "windows-x86_64"
+            os.startsWith("mac") -> "darwin-x86_64"
+            else -> "linux-x86_64"
+        }
+        val exe = if (os.startsWith("windows")) ".exe" else ""
+        val clang = ndkDirectory.get().file("toolchains/llvm/prebuilt/$host/bin/clang$exe").asFile
+        val abiDir = outputDir.get().dir("arm64-v8a").asFile.apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        sources.forEach { src ->
+            execOperations.exec {
+                commandLine(
+                    clang.path, "--target=aarch64-linux-android${apiLevel.get()}",
+                    "-O2", "-fPIE", "-pie",
+                    "-o", File(abiDir, "lib${src.nameWithoutExtension}.so").path,
+                    src.path,
+                )
+            }
+        }
+    }
+}
+
 android {
     namespace = "studio.arite.lunaris"
     compileSdk {
@@ -19,6 +67,7 @@ android {
             minorApiLevel = 2
         }
     }
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "studio.arite.lunaris"
@@ -26,6 +75,10 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
     }
 
     buildTypes {
@@ -47,6 +100,23 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        val task = tasks.register<NdkExecutables>("build${variant.name.replaceFirstChar(Char::titlecase)}SpikeExecutables") {
+            sources.from(fileTree("src/debug/native") { include("*.c") })
+            ndkDirectory.set(androidComponents.sdkComponents.ndkDirectory)
+            apiLevel.set(29)
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(task, NdkExecutables::outputDir)
     }
 }
 
