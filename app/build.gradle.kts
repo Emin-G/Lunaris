@@ -14,18 +14,25 @@ val localProperties = Properties().apply {
 
 fun local(key: String, default: String = ""): String = localProperties.getProperty(key, default)
 
-// Builds standalone executables named lib<name>.so so they land in nativeLibraryDir,
-// the only app location Android lets us exec from (W^X since targetSdk 29).
-abstract class NdkExecutables : DefaultTask() {
+// Builds each C source into lib<name>.so in nativeLibraryDir, the only app location
+// Android lets us exec from (W^X since targetSdk 29): executables, or shared libraries.
+abstract class NdkBinaries : DefaultTask() {
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.RELATIVE)
     abstract val sources: ConfigurableFileCollection
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val headers: ConfigurableFileCollection
 
     @get:Internal
     abstract val ndkDirectory: DirectoryProperty
 
     @get:Input
     abstract val apiLevel: Property<Int>
+
+    @get:Input
+    abstract val shared: Property<Boolean>
 
     @get:OutputDirectory
     abstract val outputDir: DirectoryProperty
@@ -47,13 +54,18 @@ abstract class NdkExecutables : DefaultTask() {
             deleteRecursively()
             mkdirs()
         }
+        val kind = if (shared.get()) {
+            listOf("-shared", "-fPIC", "-fvisibility=hidden", "-Wl,-z,defs")
+        } else {
+            listOf("-fPIE", "-pie")
+        }
+        val includes = headers.files.map { "-I${it.parentFile.path}" }.distinct()
         sources.forEach { src ->
             execOperations.exec {
                 commandLine(
-                    clang.path, "--target=aarch64-linux-android${apiLevel.get()}",
-                    "-O2", "-fPIE", "-pie",
-                    "-o", File(abiDir, "lib${src.nameWithoutExtension}.so").path,
-                    src.path,
+                    listOf(clang.path, "--target=aarch64-linux-android${apiLevel.get()}", "-O2", "-Wall") +
+                        kind + includes +
+                        listOf("-o", File(abiDir, "lib${src.nameWithoutExtension}.so").path, src.path),
                 )
             }
         }
@@ -110,14 +122,27 @@ android {
 }
 
 androidComponents {
+    onVariants { variant ->
+        val name = variant.name.replaceFirstChar(Char::titlecase)
+        val execHook = tasks.register<NdkBinaries>("build${name}ExecHook") {
+            sources.from(rootProject.file("components/exec/lunaris_exec_hook.c"))
+            headers.from(rootProject.file("components/exec/lunaris_exec.h"))
+            ndkDirectory.set(androidComponents.sdkComponents.ndkDirectory)
+            apiLevel.set(29)
+            shared.set(true)
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(execHook, NdkBinaries::outputDir)
+    }
     onVariants(selector().withBuildType("debug")) { variant ->
-        val task = tasks.register<NdkExecutables>("build${variant.name.replaceFirstChar(Char::titlecase)}SpikeExecutables") {
+        val name = variant.name.replaceFirstChar(Char::titlecase)
+        val spike = tasks.register<NdkBinaries>("build${name}SpikeExecutables") {
             sources.from(fileTree("src/debug/native") { include("*.c") })
             ndkDirectory.set(androidComponents.sdkComponents.ndkDirectory)
             apiLevel.set(29)
+            shared.set(false)
         }
         variant.sources.jniLibs?.apply {
-            addGeneratedSourceDirectory(task, NdkExecutables::outputDir)
+            addGeneratedSourceDirectory(spike, NdkBinaries::outputDir)
             addStaticSourceDirectory("spike-libs")
         }
     }
