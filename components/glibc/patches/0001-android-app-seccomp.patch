@@ -1,0 +1,66 @@
+Android app seccomp: skip set_robust_list and default rseq off.
+
+Both syscalls are trapped with SIGSYS in untrusted_app processes, which
+kills the process before main. glibc already copes with neither being
+available (robust lists are walked in userspace on thread exit).
+
+diff -ruN a/sysdeps/nptl/_Fork.c b/sysdeps/nptl/_Fork.c
+--- a/sysdeps/nptl/_Fork.c
++++ b/sysdeps/nptl/_Fork.c
+@@ -49,8 +49,11 @@
+       self->robust_prev = &self->robust_head;
+ #endif
+       self->robust_head.list = &self->robust_head;
+-      INTERNAL_SYSCALL_CALL (set_robust_list, &self->robust_head,
+-			     sizeof (struct robust_list_head));
++#ifndef __ASSUME_SET_ROBUST_LIST
++      if (__nptl_set_robust_list_avail)
++#endif
++	INTERNAL_SYSCALL_CALL (set_robust_list, &self->robust_head,
++			       sizeof (struct robust_list_head));
+       call_function_static_weak (__getrandom_fork_subprocess);
+     }
+ 
+diff -ruN a/sysdeps/nptl/dl-tls_init_tp.c b/sysdeps/nptl/dl-tls_init_tp.c
+--- a/sysdeps/nptl/dl-tls_init_tp.c
++++ b/sysdeps/nptl/dl-tls_init_tp.c
+@@ -92,6 +92,7 @@
+     pd->robust_head.futex_offset = (offsetof (pthread_mutex_t, __data.__lock)
+                                     - offsetof (pthread_mutex_t,
+                                                 __data.__list.__next));
++#ifndef __ANDROID_APP_SECCOMP
+     int res = INTERNAL_SYSCALL_CALL (set_robust_list, &pd->robust_head,
+                                      sizeof (struct robust_list_head));
+     if (!INTERNAL_SYSCALL_ERROR_P (res))
+@@ -100,6 +101,7 @@
+         __nptl_set_robust_list_avail = true;
+ #endif
+       }
++#endif
+   }
+ 
+   {
+diff -ruN a/sysdeps/nptl/dl-tunables.list b/sysdeps/nptl/dl-tunables.list
+--- a/sysdeps/nptl/dl-tunables.list
++++ b/sysdeps/nptl/dl-tunables.list
+@@ -31,7 +31,7 @@
+       type: INT_32
+       minval: 0
+       maxval: 1
+-      default: 1
++      default: 0
+     }
+     stack_hugetlb {
+       type: INT_32
+diff -ruN a/sysdeps/unix/sysv/linux/aarch64/kernel-features.h b/sysdeps/unix/sysv/linux/aarch64/kernel-features.h
+--- a/sysdeps/unix/sysv/linux/aarch64/kernel-features.h
++++ b/sysdeps/unix/sysv/linux/aarch64/kernel-features.h
+@@ -21,3 +21,8 @@
+ 
+ #undef __ASSUME_CLONE_DEFAULT
+ #define __ASSUME_CLONE_BACKWARDS 1
++
++/* The seccomp policy Android applies to app processes traps set_robust_list
++   and rseq with SIGSYS instead of failing them.  */
++#define __ANDROID_APP_SECCOMP 1
++#undef __ASSUME_SET_ROBUST_LIST
