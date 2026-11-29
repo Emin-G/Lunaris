@@ -15,6 +15,7 @@ import android.os.Looper
 import android.util.Log
 import android.view.PixelCopy
 import studio.arite.lunaris.BuildConfig
+import studio.arite.lunaris.runtime.RuntimeService
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -338,7 +339,9 @@ internal object DevBridge {
         }
 
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityStarted(activity: Activity) {
+            RuntimeService.hold(activity.applicationContext, "dev-bridge")
+        }
         override fun onActivityPaused(activity: Activity) = Unit
         override fun onActivityStopped(activity: Activity) = Unit
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
