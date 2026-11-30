@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Refreshes third_party/{wayland,libffi} and the generated protocol code from the verified
-# sources that ../wayland/build.sh and ../wine/build.sh unpack. Run on Linux (WSL is fine).
+# Refreshes third_party/{wayland,libffi,xkeyboard-config} and the generated protocol code from the
+# verified sources that ../wayland/build.sh and ../wine/build.sh unpack. Run on Linux (WSL is fine).
+# Needs: xkb-data (xkeyboard-config).
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -50,6 +51,24 @@ cp "$ffi"/include/{ffi_cfi.h,ffi_common.h,tramp.h} "$ffi/src/aarch64/ffitarget.h
 # Only ffi_call is used: drop static trampolines and the glibc-only bits.
 grep -vE 'define (FFI_EXEC_STATIC_TRAMP|HAVE_MEMFD_CREATE|LIBFFI_GNU_SYMBOL_VERSIONING|LT_OBJDIR) ' \
     "$ffi_build/fficonfig.h" > "$dst/include/fficonfig.h"
+
+# Fully resolved US keymap: clients get no XKB data files on the device. Built with the same
+# verified libxkbcommon source; the rules and symbols come from the system's xkeyboard-config.
+xkb_src="$work/src/libxkbcommon-1.13.2"
+xkb_host="$work/build-xkb-host"
+if [[ ! -x "$xkb_host/xkbcli-compile-keymap" ]]; then
+    "${MESON:-meson}" setup "$xkb_host" "$xkb_src" -Denable-tools=true -Denable-x11=false \
+        -Denable-wayland=false -Denable-docs=false -Denable-xkbregistry=false -Denable-bash-completion=false
+    ninja -C "$xkb_host"
+fi
+dst="$root/third_party/xkeyboard-config"
+rm -rf "$dst"
+mkdir -p "$dst"
+cp /usr/share/doc/xkb-data/copyright "$dst/COPYING"
+"$xkb_host/xkbcli-compile-keymap" --output-format 1 --rules evdev --model pc105 --layout us > "$dst/us.xkb"
+# Layout registry that winewayland's keyboard setup refuses to start without (XKB_CONFIG_ROOT).
+mkdir -p "$dst/rules"
+cp /usr/share/X11/xkb/rules/evdev.xml "$dst/rules/"
 
 for p in "${protocols[@]}"; do
     "$scanner" -s private-code "$wine/$p.xml" "$here/protocols/$p-protocol.c"

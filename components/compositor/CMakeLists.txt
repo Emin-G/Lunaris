@@ -31,6 +31,7 @@ add_library(lunaris_compositor SHARED
     protocols/viewporter-protocol.c
     protocols/xdg-shell-protocol.c)
 target_include_directories(lunaris_compositor PRIVATE protocols)
+set_target_properties(lunaris_compositor PROPERTIES C_STANDARD 23 C_STANDARD_REQUIRED ON)
 target_compile_options(lunaris_compositor PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(lunaris_compositor PRIVATE wayland-server android log)
 target_link_options(lunaris_compositor PRIVATE -Wl,--exclude-libs,ALL -Wl,--no-undefined)

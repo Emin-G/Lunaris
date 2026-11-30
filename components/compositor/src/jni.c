@@ -27,3 +27,9 @@ Java_studio_arite_lunaris_display_Compositor_nativePointer(JNIEnv *env, jclass c
 {
     lunaris_compositor_pointer(action, x, y);
 }
+
+JNIEXPORT void JNICALL
+Java_studio_arite_lunaris_display_Compositor_nativeKey(JNIEnv *env, jclass cls, jint code, jboolean pressed)
+{
+    if (code > 0) lunaris_compositor_key((uint32_t)code, pressed);
+}

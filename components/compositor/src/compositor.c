@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Minimal Wayland compositor for Wine's winewayland.drv: wl_shm buffers are copied on commit and
-// composited on the CPU into an ANativeWindow; touch is forwarded as a pointer.
+// composited on the CPU into an ANativeWindow; touch is forwarded as a pointer and keys go to the
+// active window with a bundled US keymap.
 #include "compositor.h"
 
 #include <android/log.h>
+#include <fcntl.h>
 #include <linux/input-event-codes.h>
+#include <linux/memfd.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 #include <wayland-server.h>
@@ -67,16 +71,31 @@ struct window {
 struct event {
     int type;
     float x, y;
+    uint32_t key;
 };
 
-enum { EV_WINDOW = 100 };
+enum { EV_WINDOW = 100, EV_KEY_DOWN, EV_KEY_UP };
 
 #define QUEUE_SIZE 256
+#define MAX_KEYS 32
+
+// Real modifier bits of the bundled keymap (xkbcommon fixes the first eight indices).
+#define MOD_SHIFT (1u << 0)
+#define MOD_LOCK (1u << 1)
+#define MOD_CONTROL (1u << 2)
+#define MOD_ALT (1u << 3)
+#define MOD_NUM (1u << 4)
+#define MOD_SUPER (1u << 6)
+
+static const char keymap[] = {
+#embed "../../../third_party/xkeyboard-config/us.xkb"
+    , 0
+};
 
 static struct {
     struct wl_display *display;
     struct wl_event_loop *loop;
-    struct wl_list surfaces, windows, outputs, pointers;
+    struct wl_list surfaces, windows, outputs, pointers, keyboards;
     int32_t width, height, dpi;
     bool repaint_scheduled;
 
@@ -85,12 +104,20 @@ static struct {
     double px, py, move_dx, move_dy;
     bool pressed;
 
+    struct surface *key_focus;
+    uint32_t keys[MAX_KEYS];
+    unsigned nkeys;
+    uint32_t mods_depressed, mods_locked;
+    int keymap_fd;
+
     pthread_mutex_t lock; // guards native and the queue
     ANativeWindow *native;
     int wake_fd;
     struct event queue[QUEUE_SIZE];
     unsigned head, tail;
-} comp = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake_fd = -1 };
+} comp = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake_fd = -1, .keymap_fd = -1 };
+
+static void set_key_focus(struct surface *s);
 
 static uint32_t now_ms(void)
 {
@@ -278,6 +305,7 @@ static void activate(struct window *w)
     comp.active = w;
     if (old && old->toplevel && old->configured) send_configure(old);
     if (w && w->toplevel && w->configured) send_configure(w);
+    set_key_focus(w ? w->surface : NULL);
 }
 
 static void place(struct window *w)
@@ -455,6 +483,7 @@ static void surface_free(struct wl_resource *r)
     struct surface *s = wl_resource_get_user_data(r);
     if (comp.focus == s) comp.focus = NULL;
     if (comp.grab == s) comp.grab = NULL;
+    if (comp.key_focus == s) comp.key_focus = NULL;
     struct surface *c, *tmp;
     wl_list_for_each_safe(c, tmp, &s->children, child_link) {
         c->parent = NULL;
@@ -714,7 +743,10 @@ static void toplevel_free(struct wl_resource *r)
     w->configured = w->placed = false;
     list_unlink(&w->link);
     if (comp.moving == w) comp.moving = NULL;
-    if (comp.active == w) comp.active = NULL;
+    if (comp.active == w) {
+        comp.active = NULL;
+        set_key_focus(NULL);
+    }
     schedule_repaint();
 }
 
@@ -766,7 +798,10 @@ static void xdg_surface_free(struct wl_resource *r)
     if (w->surface) w->surface->window = NULL;
     list_unlink(&w->link);
     if (comp.moving == w) comp.moving = NULL;
-    if (comp.active == w) comp.active = NULL;
+    if (comp.active == w) {
+        comp.active = NULL;
+        set_key_focus(NULL);
+    }
     free(w);
     schedule_repaint();
 }
@@ -978,6 +1013,108 @@ static void handle_pointer(const struct event *ev)
     }
 }
 
+#define for_each_keyboard(r, client)                        \
+    wl_resource_for_each(r, &comp.keyboards)                \
+        if (wl_resource_get_client(r) == (client))
+
+static int create_keymap_fd(void)
+{
+    int fd = (int)syscall(__NR_memfd_create, "lunaris-keymap", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0) return -1;
+    size_t done = 0;
+    while (done < sizeof keymap) {
+        ssize_t n = pwrite(fd, keymap + done, sizeof keymap - done, (off_t)done);
+        if (n <= 0) {
+            close(fd);
+            return -1;
+        }
+        done += (size_t)n;
+    }
+    fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
+    return fd;
+}
+
+static void keyboard_send_modifiers(struct wl_resource *r, uint32_t serial)
+{
+    wl_keyboard_send_modifiers(r, serial, comp.mods_depressed, 0, comp.mods_locked, 0);
+}
+
+static void keyboard_enter(struct wl_resource *r, struct surface *s, uint32_t serial)
+{
+    struct wl_array keys = { .size = comp.nkeys * sizeof comp.keys[0], .alloc = 0, .data = comp.keys };
+    wl_keyboard_send_enter(r, serial, s->resource, &keys);
+    keyboard_send_modifiers(r, serial);
+}
+
+static void set_key_focus(struct surface *s)
+{
+    if (s == comp.key_focus) return;
+    struct wl_resource *r;
+    if (comp.key_focus) {
+        uint32_t serial = wl_display_next_serial(comp.display);
+        for_each_keyboard(r, wl_resource_get_client(comp.key_focus->resource))
+            wl_keyboard_send_leave(r, serial, comp.key_focus->resource);
+    }
+    comp.key_focus = s;
+    if (s) {
+        uint32_t serial = wl_display_next_serial(comp.display);
+        for_each_keyboard(r, wl_resource_get_client(s->resource)) keyboard_enter(r, s, serial);
+    }
+}
+
+static uint32_t held_modifier(uint32_t key)
+{
+    switch (key) {
+    case KEY_LEFTSHIFT:
+    case KEY_RIGHTSHIFT:
+        return MOD_SHIFT;
+    case KEY_LEFTCTRL:
+    case KEY_RIGHTCTRL:
+        return MOD_CONTROL;
+    case KEY_LEFTALT:
+    case KEY_RIGHTALT:
+        return MOD_ALT;
+    case KEY_LEFTMETA:
+    case KEY_RIGHTMETA:
+        return MOD_SUPER;
+    }
+    return 0;
+}
+
+static bool update_keys(uint32_t key, bool pressed)
+{
+    for (unsigned i = 0; i < comp.nkeys; i++) {
+        if (comp.keys[i] != key) continue;
+        if (pressed) return false;
+        comp.keys[i] = comp.keys[--comp.nkeys];
+        return true;
+    }
+    if (!pressed || comp.nkeys == MAX_KEYS) return false;
+    comp.keys[comp.nkeys++] = key;
+    return true;
+}
+
+static void handle_key(uint32_t key, bool pressed)
+{
+    if (!update_keys(key, pressed)) return;
+    uint32_t depressed = 0, locked = comp.mods_locked;
+    for (unsigned i = 0; i < comp.nkeys; i++) depressed |= held_modifier(comp.keys[i]);
+    if (pressed && key == KEY_CAPSLOCK) locked ^= MOD_LOCK;
+    if (pressed && key == KEY_NUMLOCK) locked ^= MOD_NUM;
+    bool mods_changed = depressed != comp.mods_depressed || locked != comp.mods_locked;
+    comp.mods_depressed = depressed;
+    comp.mods_locked = locked;
+
+    if (!comp.key_focus) return;
+    uint32_t serial = wl_display_next_serial(comp.display), time = now_ms();
+    struct wl_resource *r;
+    for_each_keyboard(r, wl_resource_get_client(comp.key_focus->resource)) {
+        wl_keyboard_send_key(r, serial, time, key,
+                             pressed ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+        if (mods_changed) keyboard_send_modifiers(r, serial);
+    }
+}
+
 static void seat_get_pointer(struct wl_client *client, struct wl_resource *r, uint32_t id)
 {
     create_inert(client, &wl_pointer_interface, wl_resource_get_version(r), id, &comp.pointers);
@@ -985,7 +1122,14 @@ static void seat_get_pointer(struct wl_client *client, struct wl_resource *r, ui
 
 static void seat_get_keyboard(struct wl_client *client, struct wl_resource *r, uint32_t id)
 {
-    create_inert(client, &wl_keyboard_interface, wl_resource_get_version(r), id, NULL);
+    struct wl_resource *kb = create_inert(client, &wl_keyboard_interface, wl_resource_get_version(r), id,
+                                          &comp.keyboards);
+    if (!kb) return;
+    if (comp.keymap_fd >= 0)
+        wl_keyboard_send_keymap(kb, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, comp.keymap_fd, sizeof keymap);
+    if (wl_resource_get_version(kb) >= WL_KEYBOARD_REPEAT_INFO_SINCE_VERSION) wl_keyboard_send_repeat_info(kb, 25, 400);
+    if (comp.key_focus && wl_resource_get_client(comp.key_focus->resource) == client)
+        keyboard_enter(kb, comp.key_focus, wl_display_next_serial(comp.display));
 }
 
 static void seat_get_touch(struct wl_client *client, struct wl_resource *r, uint32_t id)
@@ -1008,7 +1152,7 @@ static void bind_seat(struct wl_client *client, void *data, uint32_t version, ui
         return;
     }
     wl_resource_set_implementation(r, &seat_impl, NULL, NULL);
-    wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_POINTER);
+    wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_POINTER | WL_SEAT_CAPABILITY_KEYBOARD);
     if (version >= WL_SEAT_NAME_SINCE_VERSION) wl_seat_send_name(r, "seat0");
 }
 
@@ -1040,6 +1184,8 @@ static int handle_wake(int fd, uint32_t mask, void *data)
         if (events[i].type == EV_WINDOW) {
             resize_output();
             schedule_repaint();
+        } else if (events[i].type == EV_KEY_DOWN || events[i].type == EV_KEY_UP) {
+            handle_key(events[i].key, events[i].type == EV_KEY_DOWN);
         } else {
             handle_pointer(&events[i]);
         }
@@ -1076,6 +1222,9 @@ bool lunaris_compositor_start(const char *socket_path, int32_t width, int32_t he
     wl_list_init(&comp.windows);
     wl_list_init(&comp.outputs);
     wl_list_init(&comp.pointers);
+    wl_list_init(&comp.keyboards);
+    comp.keymap_fd = create_keymap_fd();
+    if (comp.keymap_fd < 0) LOG(ERROR, "cannot create keymap fd; keyboard input disabled");
     comp.width = width;
     comp.height = height;
     comp.dpi = dpi;
@@ -1123,4 +1272,9 @@ void lunaris_compositor_set_window(ANativeWindow *window)
 void lunaris_compositor_pointer(int action, float x, float y)
 {
     push_event((struct event){ .type = action, .x = x, .y = y });
+}
+
+void lunaris_compositor_key(uint32_t code, bool pressed)
+{
+    push_event((struct event){ .type = pressed ? EV_KEY_DOWN : EV_KEY_UP, .key = code });
 }

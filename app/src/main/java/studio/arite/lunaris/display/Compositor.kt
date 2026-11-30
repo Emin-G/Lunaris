@@ -33,6 +33,8 @@ object Compositor {
 
     fun pointer(action: Int, x: Float, y: Float) = nativePointer(action, x, y)
 
+    fun key(evdevCode: Int, pressed: Boolean) = nativeKey(evdevCode, pressed)
+
     @JvmStatic
     private external fun nativeStart(socket: String, width: Int, height: Int, dpi: Int): Boolean
 
@@ -41,4 +43,7 @@ object Compositor {
 
     @JvmStatic
     private external fun nativePointer(action: Int, x: Float, y: Float)
+
+    @JvmStatic
+    private external fun nativeKey(code: Int, pressed: Boolean)
 }
