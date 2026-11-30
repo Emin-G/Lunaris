@@ -55,10 +55,10 @@ EOF
 options=(--libdir=lib --buildtype=release -Ddefault_library=shared -Dtests=disabled
          -Dbrotli=disabled -Dbzip2=disabled -Dharfbuzz=disabled -Dpng=disabled -Dzlib=disabled)
 
-"$meson" setup "$build/ft" "$work/src/freetype-$version" --cross-file "$build/cross.ini" \
+"$meson" setup --wrap-mode=nodownload "$build/ft" "$work/src/freetype-$version" --cross-file "$build/cross.ini" \
     --prefix=/usr "${options[@]}"
 DESTDIR="$out" "$meson" install -C "$build/ft"
 
 # Wine's build-machine tools (sfnt2fon) need it too.
-"$meson" setup "$build/host" "$work/src/freetype-$version" --prefix="$host" "${options[@]}"
+"$meson" setup --wrap-mode=nodownload "$build/host" "$work/src/freetype-$version" --prefix="$host" "${options[@]}"
 "$meson" install -C "$build/host"

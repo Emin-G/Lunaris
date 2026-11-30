@@ -25,7 +25,13 @@ distributed as Lunaris components, each with its license text.
 | [GNU C Library](https://www.gnu.org/software/libc/) | 2.44 (patched) | LGPL-2.1-or-later | `components/glibc` |
 | [Wine](https://www.winehq.org/) | 11.23 (patched) | LGPL-2.1-or-later | `components/wine` |
 | [FreeType](https://freetype.org/) | 2.15.0 | FTL (chosen over GPL-2.0) | `components/freetype` |
-| [FEX](https://github.com/FEX-Emu/FEX) (ARM64EC emulator DLL) | 2611.1 | MIT, with bundled fmt, range-v3, rpmalloc, unordered_dense, xxHash, cpp-optparse | `components/fex` |
+| [FEX](https://github.com/FEX-Emu/FEX) (ARM64EC emulator DLL and unixlib) | 2611.1 | MIT, with bundled fmt, range-v3, rpmalloc, unordered_dense, xxHash, cpp-optparse | `components/fex` |
+| [Mesa](https://mesa3d.org/) (Turnip Vulkan driver) | 26.3.1 | MIT, with code under other permissive licenses listed in its `docs/license.rst` | `components/gpu` |
+| [Vulkan-Loader](https://github.com/KhronosGroup/Vulkan-Loader) | 1.4.369 | Apache-2.0 | `components/gpu` |
+| [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) | 1.4.369 | Apache-2.0 OR MIT | `components/gpu` (build only) |
+| [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols) | 1.50 | MIT | `components/gpu` (generated code in Mesa) |
+| [zlib](https://zlib.net/) | 1.4 | zlib | `components/gpu` |
+| libstdc++ (statically linked into the FEX unixlib and Turnip) | GCC 13 | GPL-3.0-or-later with the GCC Runtime Library Exception | `components/fex`, `components/gpu` |
 | Wayland client libraries | 1.26.0 | MIT | `components/wayland` |
 | libffi | 3.8.2 | MIT | `components/wayland` |
 | [libxkbcommon](https://xkbcommon.org/) | 1.13.2 | MIT | `components/wayland` |

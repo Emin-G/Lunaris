@@ -48,7 +48,7 @@ git -C "$xkb_git" archive HEAD | tar -C "$work/src/libxkbcommon-$xkb_version" -x
 mkdir -p "$build"
 
 # wayland-scanner for the build machine, same version as the libraries.
-"$meson" setup "$build/scanner" "$work/src/wayland-$wayland_version" --prefix="$host" --libdir=lib \
+"$meson" setup --wrap-mode=nodownload "$build/scanner" "$work/src/wayland-$wayland_version" --prefix="$host" --libdir=lib \
     -Dlibraries=false -Dtests=false -Ddocumentation=false -Ddtd_validation=false
 "$meson" install -C "$build/scanner"
 
@@ -76,7 +76,7 @@ EOF
 
 cross() {
     local name=$1 dir=$2; shift 2
-    "$meson" setup "$build/$name" "$dir" --cross-file "$build/cross.ini" \
+    "$meson" setup --wrap-mode=nodownload "$build/$name" "$dir" --cross-file "$build/cross.ini" \
         --prefix=/usr --libdir=lib --buildtype=release -Ddefault_library=shared \
         -Dbuild.pkg_config_path="$host/lib/pkgconfig:$host/share/pkgconfig" "$@"
     DESTDIR="$out" "$meson" install -C "$build/$name"
