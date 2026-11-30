@@ -14,6 +14,9 @@ import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
 import android.view.PixelCopy
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
 import studio.arite.lunaris.BuildConfig
 import studio.arite.lunaris.runtime.RuntimeService
 import java.io.ByteArrayOutputStream
@@ -103,6 +106,7 @@ internal object DevBridge {
                     ?: respond(out, 503, "no visible activity\n")
                 "GET" to "/icon" -> respond(out, 200, icon(req), "image/png")
                 "PUT" to "/install", "POST" to "/install" -> respond(out, 200, install(req))
+                "POST" to "/start" -> respond(out, 200, startActivity(req))
                 else -> respond(out, 404, "not found\n")
             }
         } catch (e: Exception) {
@@ -196,17 +200,46 @@ internal object DevBridge {
                 latch.countDown()
                 return@post
             }
-            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-            PixelCopy.request(window, bitmap, { result ->
+            val surfaceView = findSurfaceView(view)
+            val bitmap = Bitmap.createBitmap(
+                surfaceView?.width ?: view.width, surfaceView?.height ?: view.height, Bitmap.Config.ARGB_8888)
+            val done = PixelCopy.OnPixelCopyFinishedListener { result ->
                 if (result == PixelCopy.SUCCESS) {
                     png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
                 }
                 bitmap.recycle()
                 latch.countDown()
-            }, copyHandler)
+            }
+            try {
+                if (surfaceView != null) PixelCopy.request(surfaceView, bitmap, done, copyHandler)
+                else PixelCopy.request(window, bitmap, done, copyHandler)
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "screenshot failed", e)
+                bitmap.recycle()
+                latch.countDown()
+            }
         }
         latch.await(5, TimeUnit.SECONDS)
         return png
+    }
+
+    private fun findSurfaceView(view: View): SurfaceView? {
+        if (view is SurfaceView && view.width > 0 && view.height > 0 && view.holder.surface.isValid) return view
+        if (view is ViewGroup) for (i in 0 until view.childCount) findSurfaceView(view.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    private fun startActivity(req: Request): String {
+        val name = req.body.readBytes().toString(Charsets.UTF_8).trim()
+        val className = if (name.startsWith(".")) app.packageName + name else name
+        require(className.startsWith(app.packageName + ".")) { "not a Lunaris activity: $className" }
+        val intent = Intent().setClassName(app.packageName, className)
+        val activity = current?.get()
+        Handler(Looper.getMainLooper()).post {
+            if (activity != null) activity.startActivity(intent)
+            else app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        return "started $className\n"
     }
 
     private fun icon(req: Request): ByteArray {

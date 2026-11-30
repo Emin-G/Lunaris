@@ -39,6 +39,7 @@ usage: $(basename "$0") <command>
   screenshot [local png]
   icon [local png] [size]
   install [apk]
+  start <activity class, e.g. .display.DisplayActivity>
 EOF
     exit 2
 }
@@ -56,6 +57,7 @@ case "$cmd" in
     ls) call "$base/file?path=$(urlencode "${1:-.}")" ;;
     screenshot) call -o "${1:-screenshot.png}" "$base/screenshot" && echo "${1:-screenshot.png}" ;;
     icon) call -o "${1:-icon.png}" "$base/icon?size=${2:-192}" && echo "${1:-icon.png}" ;;
+    start) [[ $# -eq 1 ]] || usage; call --data-binary "$1" "$base/start" ;;
     install) call -T "${1:-$root/app/build/outputs/apk/debug/app-debug.apk}" "$base/install" ;;
     *) usage ;;
 esac
