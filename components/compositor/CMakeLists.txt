@@ -28,6 +28,7 @@ target_link_libraries(wayland-server PUBLIC ffi)
 add_library(lunaris_compositor SHARED
     src/compositor.c
     src/jni.c
+    ${third_party}/wayland-protocols/text-input-unstable-v3-protocol.c
     ${third_party}/wayland-protocols/viewporter-protocol.c
     ${third_party}/wayland-protocols/xdg-shell-protocol.c)
 target_include_directories(lunaris_compositor PRIVATE ${third_party}/wayland-protocols)

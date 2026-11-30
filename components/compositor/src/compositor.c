@@ -17,6 +17,7 @@
 #include <unistd.h>
 #include <wayland-server.h>
 
+#include "text-input-unstable-v3-server-protocol.h"
 #include "viewporter-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
 
@@ -72,9 +73,22 @@ struct event {
     int type;
     float x, y;
     uint32_t key;
+    char *text, *preedit;
 };
 
-enum { EV_WINDOW = 100, EV_KEY_DOWN, EV_KEY_UP };
+enum { EV_WINDOW = 100, EV_KEY_DOWN, EV_KEY_UP, EV_TEXT };
+
+struct caret {
+    int32_t x, y, w, h;
+};
+
+struct text_input {
+    struct wl_resource *resource;
+    struct wl_list link;
+    bool enabled, pending_enable, pending_disable, pending_caret_set;
+    struct caret caret, pending_caret;
+    uint32_t serial;
+};
 
 #define QUEUE_SIZE 256
 #define MAX_KEYS 32
@@ -95,7 +109,7 @@ static const char keymap[] = {
 static struct {
     struct wl_display *display;
     struct wl_event_loop *loop;
-    struct wl_list surfaces, windows, outputs, pointers, keyboards;
+    struct wl_list surfaces, windows, outputs, pointers, keyboards, text_inputs;
     int32_t width, height, dpi;
     bool repaint_scheduled;
 
@@ -110,6 +124,10 @@ static struct {
     uint32_t mods_depressed, mods_locked;
     int keymap_fd;
 
+    lunaris_text_input_callback text_input_callback;
+    bool reported_enabled;
+    struct caret reported_caret;
+
     pthread_mutex_t lock; // guards native and the queue
     ANativeWindow *native;
     int wake_fd;
@@ -118,6 +136,7 @@ static struct {
 } comp = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake_fd = -1, .keymap_fd = -1 };
 
 static void set_key_focus(struct surface *s);
+static void report_text_input(void);
 
 static uint32_t now_ms(void)
 {
@@ -483,7 +502,10 @@ static void surface_free(struct wl_resource *r)
     struct surface *s = wl_resource_get_user_data(r);
     if (comp.focus == s) comp.focus = NULL;
     if (comp.grab == s) comp.grab = NULL;
-    if (comp.key_focus == s) comp.key_focus = NULL;
+    if (comp.key_focus == s) {
+        comp.key_focus = NULL;
+        report_text_input();
+    }
     struct surface *c, *tmp;
     wl_list_for_each_safe(c, tmp, &s->children, child_link) {
         c->parent = NULL;
@@ -1005,6 +1027,7 @@ static void handle_pointer(const struct event *ev)
     case LUNARIS_POINTER_UP:
         pointer_moved(ev->x, ev->y);
         if (comp.grab && !comp.moving) pointer_button(comp.grab, WL_POINTER_BUTTON_STATE_RELEASED);
+        if (comp.moving) report_text_input();
         comp.moving = NULL;
         comp.pressed = false;
         comp.grab = NULL;
@@ -1046,20 +1069,29 @@ static void keyboard_enter(struct wl_resource *r, struct surface *s, uint32_t se
     keyboard_send_modifiers(r, serial);
 }
 
+#define for_each_text_input(ti, client)                     \
+    wl_list_for_each(ti, &comp.text_inputs, link)           \
+        if (wl_resource_get_client(ti->resource) == (client))
+
 static void set_key_focus(struct surface *s)
 {
     if (s == comp.key_focus) return;
     struct wl_resource *r;
+    struct text_input *ti;
     if (comp.key_focus) {
+        struct wl_client *client = wl_resource_get_client(comp.key_focus->resource);
         uint32_t serial = wl_display_next_serial(comp.display);
-        for_each_keyboard(r, wl_resource_get_client(comp.key_focus->resource))
-            wl_keyboard_send_leave(r, serial, comp.key_focus->resource);
+        for_each_keyboard(r, client) wl_keyboard_send_leave(r, serial, comp.key_focus->resource);
+        for_each_text_input(ti, client) zwp_text_input_v3_send_leave(ti->resource, comp.key_focus->resource);
     }
     comp.key_focus = s;
     if (s) {
+        struct wl_client *client = wl_resource_get_client(s->resource);
         uint32_t serial = wl_display_next_serial(comp.display);
-        for_each_keyboard(r, wl_resource_get_client(s->resource)) keyboard_enter(r, s, serial);
+        for_each_keyboard(r, client) keyboard_enter(r, s, serial);
+        for_each_text_input(ti, client) zwp_text_input_v3_send_enter(ti->resource, s->resource);
     }
+    report_text_input();
 }
 
 static uint32_t held_modifier(uint32_t key)
@@ -1156,6 +1188,148 @@ static void bind_seat(struct wl_client *client, void *data, uint32_t version, ui
     if (version >= WL_SEAT_NAME_SINCE_VERSION) wl_seat_send_name(r, "seat0");
 }
 
+/* zwp_text_input_v3 */
+
+static struct text_input *focused_text_input(void)
+{
+    if (!comp.key_focus) return NULL;
+    struct text_input *ti;
+    for_each_text_input(ti, wl_resource_get_client(comp.key_focus->resource)) {
+        if (ti->enabled) return ti;
+    }
+    return NULL;
+}
+
+static void report_text_input(void)
+{
+    struct text_input *ti = focused_text_input();
+    struct window *w = comp.key_focus ? comp.key_focus->window : NULL;
+    struct caret caret = { 0 };
+    if (ti && w && (ti->caret.w > 0 || ti->caret.h > 0)) {
+        caret = ti->caret;
+        caret.x += w->x;
+        caret.y += w->y;
+    }
+    bool enabled = ti != NULL;
+    if (enabled == comp.reported_enabled && !memcmp(&caret, &comp.reported_caret, sizeof caret)) return;
+    comp.reported_enabled = enabled;
+    comp.reported_caret = caret;
+    if (comp.text_input_callback) comp.text_input_callback(enabled, caret.x, caret.y, caret.w, caret.h);
+}
+
+static void text_input_enable(struct wl_client *client, struct wl_resource *r)
+{
+    struct text_input *ti = wl_resource_get_user_data(r);
+    ti->pending_enable = true;
+    ti->pending_disable = false;
+}
+
+static void text_input_disable(struct wl_client *client, struct wl_resource *r)
+{
+    struct text_input *ti = wl_resource_get_user_data(r);
+    ti->pending_disable = true;
+    ti->pending_enable = false;
+}
+
+static void text_input_set_surrounding_text(struct wl_client *client, struct wl_resource *r, const char *text,
+                                            int32_t cursor, int32_t anchor)
+{
+}
+
+static void text_input_set_text_change_cause(struct wl_client *client, struct wl_resource *r, uint32_t cause)
+{
+}
+
+static void text_input_set_content_type(struct wl_client *client, struct wl_resource *r, uint32_t hint,
+                                        uint32_t purpose)
+{
+}
+
+static void text_input_set_cursor_rectangle(struct wl_client *client, struct wl_resource *r, int32_t x,
+                                            int32_t y, int32_t width, int32_t height)
+{
+    struct text_input *ti = wl_resource_get_user_data(r);
+    ti->pending_caret = (struct caret){ x, y, width, height };
+    ti->pending_caret_set = true;
+}
+
+static void text_input_commit(struct wl_client *client, struct wl_resource *r)
+{
+    struct text_input *ti = wl_resource_get_user_data(r);
+    ti->serial++;
+    if (ti->pending_enable) {
+        ti->enabled = true;
+        ti->caret = (struct caret){ 0 };
+    } else if (ti->pending_disable) {
+        ti->enabled = false;
+    }
+    if (ti->pending_caret_set) ti->caret = ti->pending_caret;
+    ti->pending_enable = ti->pending_disable = ti->pending_caret_set = false;
+    report_text_input();
+}
+
+static const struct zwp_text_input_v3_interface text_input_impl = {
+    .destroy = destroy_resource,
+    .enable = text_input_enable,
+    .disable = text_input_disable,
+    .set_surrounding_text = text_input_set_surrounding_text,
+    .set_text_change_cause = text_input_set_text_change_cause,
+    .set_content_type = text_input_set_content_type,
+    .set_cursor_rectangle = text_input_set_cursor_rectangle,
+    .commit = text_input_commit,
+};
+
+static void text_input_free(struct wl_resource *r)
+{
+    struct text_input *ti = wl_resource_get_user_data(r);
+    wl_list_remove(&ti->link);
+    free(ti);
+    report_text_input();
+}
+
+static void text_input_manager_get_text_input(struct wl_client *client, struct wl_resource *r, uint32_t id,
+                                              struct wl_resource *seat)
+{
+    struct text_input *ti = calloc(1, sizeof *ti);
+    struct wl_resource *res = ti ? wl_resource_create(client, &zwp_text_input_v3_interface,
+                                                      wl_resource_get_version(r), id) : NULL;
+    if (!res) {
+        free(ti);
+        wl_client_post_no_memory(client);
+        return;
+    }
+    ti->resource = res;
+    wl_list_insert(&comp.text_inputs, &ti->link);
+    wl_resource_set_implementation(res, &text_input_impl, ti, text_input_free);
+    if (comp.key_focus && wl_resource_get_client(comp.key_focus->resource) == client)
+        zwp_text_input_v3_send_enter(res, comp.key_focus->resource);
+}
+
+static const struct zwp_text_input_manager_v3_interface text_input_manager_impl = {
+    .destroy = destroy_resource,
+    .get_text_input = text_input_manager_get_text_input,
+};
+
+static void bind_text_input_manager(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+    struct wl_resource *r = wl_resource_create(client, &zwp_text_input_manager_v3_interface, version, id);
+    if (!r) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(r, &text_input_manager_impl, NULL, NULL);
+}
+
+static void handle_text(const char *commit, const char *preedit)
+{
+    struct text_input *ti = focused_text_input();
+    if (!ti) return;
+    if (commit) zwp_text_input_v3_send_commit_string(ti->resource, commit);
+    int32_t end = preedit ? (int32_t)strlen(preedit) : 0;
+    zwp_text_input_v3_send_preedit_string(ti->resource, end ? preedit : NULL, end, end);
+    zwp_text_input_v3_send_done(ti->resource, ti->serial);
+}
+
 /* Main loop */
 
 static void resize_output(void)
@@ -1186,6 +1360,10 @@ static int handle_wake(int fd, uint32_t mask, void *data)
             schedule_repaint();
         } else if (events[i].type == EV_KEY_DOWN || events[i].type == EV_KEY_UP) {
             handle_key(events[i].key, events[i].type == EV_KEY_DOWN);
+        } else if (events[i].type == EV_TEXT) {
+            handle_text(events[i].text, events[i].preedit);
+            free(events[i].text);
+            free(events[i].preedit);
         } else {
             handle_pointer(&events[i]);
         }
@@ -1199,6 +1377,10 @@ static void push_event(struct event ev)
     bool ok = comp.tail - comp.head < QUEUE_SIZE;
     if (ok) comp.queue[comp.tail++ % QUEUE_SIZE] = ev;
     pthread_mutex_unlock(&comp.lock);
+    if (!ok) {
+        free(ev.text);
+        free(ev.preedit);
+    }
     uint64_t one = 1;
     if (ok && comp.wake_fd >= 0 && write(comp.wake_fd, &one, sizeof one) < 0) LOG(WARN, "wake failed");
 }
@@ -1223,6 +1405,7 @@ bool lunaris_compositor_start(const char *socket_path, int32_t width, int32_t he
     wl_list_init(&comp.outputs);
     wl_list_init(&comp.pointers);
     wl_list_init(&comp.keyboards);
+    wl_list_init(&comp.text_inputs);
     comp.keymap_fd = create_keymap_fd();
     if (comp.keymap_fd < 0) LOG(ERROR, "cannot create keymap fd; keyboard input disabled");
     comp.width = width;
@@ -1245,6 +1428,7 @@ bool lunaris_compositor_start(const char *socket_path, int32_t width, int32_t he
     wl_global_create(display, &xdg_wm_base_interface, 2, NULL, bind_wm_base);
     wl_global_create(display, &wl_output_interface, 2, NULL, bind_output);
     wl_global_create(display, &wl_seat_interface, 5, NULL, bind_seat);
+    wl_global_create(display, &zwp_text_input_manager_v3_interface, 1, NULL, bind_text_input_manager);
 
     comp.wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     wl_event_loop_add_fd(comp.loop, comp.wake_fd, WL_EVENT_READABLE, handle_wake, NULL);
@@ -1277,4 +1461,15 @@ void lunaris_compositor_pointer(int action, float x, float y)
 void lunaris_compositor_key(uint32_t code, bool pressed)
 {
     push_event((struct event){ .type = pressed ? EV_KEY_DOWN : EV_KEY_UP, .key = code });
+}
+
+void lunaris_compositor_set_text_input_callback(lunaris_text_input_callback callback)
+{
+    comp.text_input_callback = callback;
+}
+
+void lunaris_compositor_text(const char *commit, const char *preedit)
+{
+    push_event((struct event){ .type = EV_TEXT, .text = commit && *commit ? strdup(commit) : NULL,
+                               .preedit = preedit && *preedit ? strdup(preedit) : NULL });
 }

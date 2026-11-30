@@ -9,7 +9,7 @@ the full license texts live next to the code or ship with the built components.
 | --- | --- | --- | --- | --- |
 | [Wayland](https://gitlab.freedesktop.org/wayland/wayland) | 1.26.0 | MIT | `third_party/wayland` | Server subset and generated core protocol code |
 | [libffi](https://github.com/libffi/libffi) | 3.8.2 | MIT | `third_party/libffi` | aarch64 `ffi_call` subset |
-| [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols) | as shipped in Wine 11.23 | MIT | `third_party/wayland-protocols` | Generated xdg-shell and viewporter code; notices are in each file |
+| [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols) | as shipped in Wine 11.23 | MIT | `third_party/wayland-protocols` | Generated xdg-shell, viewporter and text-input-unstable-v3 code; notices are in each file |
 | [xkeyboard-config](https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config) | 2.41 | MIT / HPND | `third_party/xkeyboard-config` | US keymap compiled with libxkbcommon 1.13.2, and `rules/evdev.xml` |
 
 These are compiled into `liblunaris_compositor.so` or bundled with it, so their notices must

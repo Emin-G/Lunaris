@@ -1,21 +1,38 @@
 package studio.arite.lunaris.display
 
 import android.annotation.SuppressLint
+import android.content.res.Configuration
+import android.graphics.Rect
 import android.os.Bundle
+import android.util.Log
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import studio.arite.lunaris.BuildConfig
+import kotlin.math.abs
 
 class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var view: DisplayView
     private var twoFingerStart = 0L
+    private var consumedKey = 0
+    private var singleTap = false
+    private var tapX = 0f
+    private var tapY = 0f
+    private var tapDecision = Runnable {}
+    private var textInput = Compositor.TextInput(false, Rect())
+    private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop }
+    private val caretReach by lazy { (CARET_REACH_DP * resources.displayMetrics.density).toInt() }
+    private val keyboardMinHeight by lazy { (KEYBOARD_MIN_DP * resources.displayMetrics.density).toInt() }
+    private val imm by lazy { getSystemService(InputMethodManager::class.java) }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,17 +54,43 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         view.requestFocus()
     }
 
+    override fun onStart() {
+        super.onStart()
+        Compositor.textInputListener = { state ->
+            textInput = state
+            if (!state.enabled) showKeyboard(false)
+        }
+    }
+
+    override fun onStop() {
+        Compositor.textInputListener = null
+        super.onStop()
+    }
+
     private fun onPointer(event: MotionEvent): Boolean {
         // A quick two-finger tap toggles the soft keyboard until Lunaris has its own toolbar.
         when (event.actionMasked) {
-            MotionEvent.ACTION_POINTER_DOWN -> if (event.pointerCount == 2) twoFingerStart = event.eventTime
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                singleTap = false
+                if (event.pointerCount == 2) twoFingerStart = event.eventTime
+            }
             MotionEvent.ACTION_POINTER_UP -> if (twoFingerStart != 0L &&
                 event.eventTime - twoFingerStart < ViewConfiguration.getTapTimeout() * 2
             ) {
                 twoFingerStart = 0L
                 toggleKeyboard()
             }
-            MotionEvent.ACTION_DOWN -> twoFingerStart = 0L
+            MotionEvent.ACTION_DOWN -> {
+                view.finishComposition()
+                twoFingerStart = 0L
+                singleTap = true
+                tapX = event.x
+                tapY = event.y
+            }
+            MotionEvent.ACTION_MOVE -> if (abs(event.x - tapX) > touchSlop || abs(event.y - tapY) > touchSlop) {
+                singleTap = false
+            }
+            MotionEvent.ACTION_UP -> if (singleTap) onTap(event.x.toInt(), event.y.toInt())
         }
         val action = when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> Compositor.POINTER_DOWN
@@ -59,15 +102,57 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         return true
     }
 
-    private fun toggleKeyboard() {
-        val controller = WindowCompat.getInsetsController(window, view)
-        val shown = ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
-        if (!shown) {
-            view.requestFocus()
-            controller.show(WindowInsetsCompat.Type.ime())
-        } else {
-            controller.hide(WindowInsetsCompat.Type.ime())
+    /**
+     * Windows programs don't say when a text field is focused, but Wine reports where text goes:
+     * a caret, or the whole edit area. Shortly after a tap, that spot being at the tap means a text
+     * field was hit; being elsewhere means not. Programs that report nothing keep whatever the user
+     * chose by hand.
+     */
+    private fun onTap(x: Int, y: Int) {
+        view.removeCallbacks(tapDecision)
+        tapDecision = Runnable {
+            val target = Rect(textInput.caret)
+            if (BuildConfig.DEBUG) {
+                Log.d(TAG, "tap $x,$y text=${textInput.enabled} caret=$target keyboards=${externalKeyboards()} shown=${keyboardShown()}")
+            }
+            if (!textInput.enabled || target.isEmpty) return@Runnable
+            if (target.width() < caretReach && target.height() < caretReach) target.inset(-caretReach, -caretReach)
+            showKeyboard(target.contains(x, y))
         }
+        view.postDelayed(tapDecision, CARET_SETTLE_MS)
+    }
+
+    // With a hardware keyboard attached, IMEs keep a slim toolbar up that also counts as the IME
+    // being visible; only something keyboard-sized counts as shown.
+    private fun keyboardShown(): Boolean {
+        val insets = ViewCompat.getRootWindowInsets(view) ?: return false
+        return insets.isVisible(WindowInsetsCompat.Type.ime()) &&
+            insets.getInsets(WindowInsetsCompat.Type.ime()).bottom > keyboardMinHeight
+    }
+
+    private fun toggleKeyboard() = showKeyboard(!keyboardShown())
+
+    private fun externalKeyboards() = InputDevice.getDeviceIds().asList().mapNotNull { id ->
+        InputDevice.getDevice(id)?.takeIf {
+            !it.isVirtual && it.isExternal && it.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+        }?.name
+    }
+
+    // With a hardware keyboard attached, the IME itself decides to show only its toolbar.
+    private fun showKeyboard(show: Boolean) {
+        if (show) {
+            view.requestFocus()
+            WindowCompat.getInsetsController(window, view).show(WindowInsetsCompat.Type.ime())
+            imm.showSoftInput(view, 0)
+        } else if (keyboardShown()) {
+            WindowCompat.getInsetsController(window, view).hide(WindowInsetsCompat.Type.ime())
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        val hardKeyboardChanged = newConfig.hardKeyboardHidden != resources.configuration.hardKeyboardHidden
+        super.onConfigurationChanged(newConfig)
+        if (hardKeyboardChanged) imm.restartInput(view)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -75,14 +160,25 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         val key = Keys.translate(event) ?: return super.dispatchKeyEvent(event)
         when (event.action) {
             KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0) {
+                if (view.onKey(event.keyCode)) {
+                    consumedKey = event.keyCode
+                    return true
+                }
                 if (key.shifted) Compositor.key(Keys.LEFT_SHIFT, true)
                 Compositor.key(key.code, true)
+            } else {
+                // Wine repeats the key itself; the IME's mirror can't follow, so start over.
+                view.finishComposition()
             }
             KeyEvent.ACTION_UP -> {
+                if (consumedKey == event.keyCode) {
+                    consumedKey = 0
+                    return true
+                }
                 Compositor.key(key.code, false)
                 if (key.shifted) Compositor.key(Keys.LEFT_SHIFT, false)
             }
-            KeyEvent.ACTION_MULTIPLE -> return super.dispatchKeyEvent(event)
+            else -> return super.dispatchKeyEvent(event)
         }
         return true
     }
@@ -94,6 +190,13 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        Compositor.setSurface(null)
+        Compositor.releaseSurface(holder.surface)
+    }
+
+    private companion object {
+        const val TAG = "LunarisDisplay"
+        const val CARET_SETTLE_MS = 250L
+        const val CARET_REACH_DP = 48
+        const val KEYBOARD_MIN_DP = 120
     }
 }

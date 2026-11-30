@@ -17,3 +17,11 @@ void lunaris_compositor_set_window(ANativeWindow *window);
 void lunaris_compositor_pointer(int action, float x, float y);
 // code is a Linux evdev key code (KEY_*).
 void lunaris_compositor_key(uint32_t code, bool pressed);
+
+// Called on the compositor thread when the focused window starts or stops taking text, or its caret
+// moves. The caret is in output coordinates; width and height are 0 while it is unknown.
+typedef void (*lunaris_text_input_callback)(bool enabled, int32_t x, int32_t y, int32_t width, int32_t height);
+void lunaris_compositor_set_text_input_callback(lunaris_text_input_callback callback);
+// UTF-8 text for the focused window, applied together: finished text (may be NULL), then the IME's
+// new composition (NULL or empty clears it).
+void lunaris_compositor_text(const char *commit, const char *preedit);

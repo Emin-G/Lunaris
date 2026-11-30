@@ -12,7 +12,7 @@ ffi="$work/src/libffi-3.8.2"
 ffi_build="$work/build-wayland/libffi"
 wine="$work/src/wine-11.23/dlls/winewayland.drv"
 scanner="$work/out/wayland-host/bin/wayland-scanner"
-protocols=(xdg-shell viewporter)
+protocols=(xdg-shell viewporter text-input-unstable-v3)
 proto="$root/third_party/wayland-protocols"
 
 rm -rf "$root/third_party/wayland" "$root/third_party/libffi" "$proto"
