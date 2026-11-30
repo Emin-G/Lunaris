@@ -20,6 +20,7 @@ import android.view.ViewGroup
 import studio.arite.lunaris.BuildConfig
 import studio.arite.lunaris.display.Compositor
 import studio.arite.lunaris.runtime.RuntimeService
+import studio.arite.lunaris.runtime.WineRuntime
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -109,6 +110,7 @@ internal object DevBridge {
                 "PUT" to "/install", "POST" to "/install" -> respond(out, 200, install(req))
                 "POST" to "/start" -> respond(out, 200, startActivity(req))
                 "POST" to "/ime" -> respond(out, 200, ime(req))
+                "POST" to "/wine" -> respond(out, 200, wine(req))
                 else -> respond(out, 404, "not found\n")
             }
         } catch (e: Exception) {
@@ -253,6 +255,14 @@ internal object DevBridge {
             else -> return "mode must be preedit or commit\n"
         }
         return "ok\n"
+    }
+
+    /** Launches Wine the way the app does; one argument per line. Output goes to files/logs/wine.log. */
+    private fun wine(req: Request): String {
+        val args = req.body.readBytes().toString(Charsets.UTF_8).lines().filter { it.isNotEmpty() }
+        if (args.isEmpty()) return "no arguments\n"
+        WineRuntime.launch(app, args)
+        return "launching $args\n"
     }
 
     private fun icon(req: Request): ByteArray {
