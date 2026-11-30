@@ -3,4 +3,6 @@
     <string name="runtime_channel">Running programs</string>
     <string name="runtime_title">Lunaris is running</string>
     <string name="tagline">Run Windows desktop apps on Android, with the grace of moonlight through the window.</string>
+    <string name="display_scale">Display scale: %1$d%%</string>
+    <string name="display_scale_hint">Applies the next time a program starts. Changing it closes programs that are still open.</string>
 </resources>

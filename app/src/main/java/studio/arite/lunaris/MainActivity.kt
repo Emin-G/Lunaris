@@ -14,12 +14,18 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -28,7 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import studio.arite.lunaris.runtime.DisplayScale
 import studio.arite.lunaris.ui.theme.LunarisTheme
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -76,7 +84,40 @@ fun HomeScreen() {
                 color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.7f),
                 textAlign = TextAlign.Center,
             )
+            Spacer(Modifier.height(48.dp))
+            DisplayScaleSetting()
         }
+    }
+}
+
+@Composable
+private fun DisplayScaleSetting() {
+    val context = LocalContext.current
+    val preview = LocalInspectionMode.current
+    val state = remember {
+        SliderState(
+            if (preview) 175f else DisplayScale.get(context).toFloat(),
+            (DisplayScale.MAX - DisplayScale.MIN) / DisplayScale.STEP - 1,
+            DisplayScale.MIN.toFloat()..DisplayScale.MAX.toFloat(),
+        )
+    }
+    Column(modifier = Modifier.widthIn(max = 480.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = stringResource(R.string.display_scale, state.value.roundToInt()),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+        Slider(
+            state = state,
+            onValueChange = { state.value = it },
+            onValueChangeFinished = { DisplayScale.set(context, state.value.roundToInt()) },
+        )
+        Text(
+            text = stringResource(R.string.display_scale_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
+            textAlign = TextAlign.Center,
+        )
     }
 }
 

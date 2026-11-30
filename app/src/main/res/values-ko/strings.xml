@@ -1,0 +1,7 @@
+<resources>
+    <string name="runtime_channel">실행 중인 프로그램</string>
+    <string name="runtime_title">Lunaris 실행 중</string>
+    <string name="tagline">창으로 스며드는 달빛처럼, Android에서 Windows 데스크톱 앱을 실행해요.</string>
+    <string name="display_scale">화면 배율: %1$d%%</string>
+    <string name="display_scale_hint">다음에 프로그램을 시작할 때 적용돼요. 바꾸면 열려 있는 프로그램이 닫혀요.</string>
+</resources>

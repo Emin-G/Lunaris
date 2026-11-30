@@ -1,5 +1,6 @@
 import java.util.Properties
 import javax.inject.Inject
+import org.gradle.api.file.FileSystemOperations
 import org.gradle.process.ExecOperations
 
 plugins {
@@ -72,6 +73,27 @@ abstract class NdkBinaries : DefaultTask() {
     }
 }
 
+// The XKB layout registry winewayland needs, as assets in XKB_CONFIG_ROOT layout (xkb/rules/).
+abstract class XkbAssets : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val rules: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @get:Inject
+    abstract val files: FileSystemOperations
+
+    @TaskAction
+    fun copy() {
+        files.sync {
+            from(rules)
+            into(outputDir.dir("xkb/rules"))
+        }
+    }
+}
+
 android {
     namespace = "studio.arite.lunaris"
     compileSdk {
@@ -139,6 +161,11 @@ androidComponents {
             shared.set(true)
         }
         variant.sources.jniLibs?.addGeneratedSourceDirectory(execHook, NdkBinaries::outputDir)
+
+        val xkb = tasks.register<XkbAssets>("generate${name}XkbAssets") {
+            rules.set(rootProject.layout.projectDirectory.dir("third_party/xkeyboard-config/rules"))
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(xkb, XkbAssets::outputDir)
     }
     onVariants(selector().withBuildType("debug")) { variant ->
         val name = variant.name.replaceFirstChar(Char::titlecase)

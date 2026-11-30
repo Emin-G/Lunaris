@@ -1,0 +1,110 @@
+package studio.arite.lunaris.runtime
+
+import android.content.Context
+import android.system.Os
+import java.io.File
+import java.util.Locale
+
+/** Brings the Wine prefix in line with Lunaris' settings: fonts and display scale. */
+internal object Prefix {
+    /** Bump when what [registry] writes changes. */
+    private const val VERSION = 1
+    private const val REG_FILE = "lunaris.reg"
+
+    private const val SYSTEM_LINK = "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink"
+    private const val REPLACEMENTS = "HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements"
+
+    /** Fonts that fall back to the CJK font for characters they lack. */
+    private val LINKED = listOf(
+        "Tahoma", "Microsoft Sans Serif", "MS Sans Serif", "MS Shell Dlg", "MS Shell Dlg 2", "Segoe UI",
+        "Arial", "Times New Roman", "Courier New", "Lucida Console", "Lucida Sans Unicode",
+    )
+
+    private class Replacement(val name: String, val region: String, val mono: Boolean = false)
+
+    /** Windows fonts programs ask for by name; region "" is the most wanted one. */
+    private val REPLACED = listOf(
+        Replacement("Lucida Console", "", mono = true),
+        Replacement("Courier New", "", mono = true),
+        Replacement("Gulim", "KR"),
+        Replacement("GulimChe", "KR", mono = true),
+        Replacement("Dotum", "KR"),
+        Replacement("DotumChe", "KR", mono = true),
+        Replacement("Batang", "KR"),
+        Replacement("Malgun Gothic", "KR"),
+        Replacement("MS Gothic", "JP", mono = true),
+        Replacement("MS PGothic", "JP"),
+        Replacement("MS UI Gothic", "JP"),
+        Replacement("MS Mincho", "JP", mono = true),
+        Replacement("MS PMincho", "JP"),
+        Replacement("Meiryo", "JP"),
+        Replacement("Meiryo UI", "JP"),
+        Replacement("Yu Gothic", "JP"),
+        Replacement("Yu Gothic UI", "JP"),
+        Replacement("SimSun", "SC"),
+        Replacement("NSimSun", "SC", mono = true),
+        Replacement("Microsoft YaHei", "SC"),
+        Replacement("PMingLiU", "TC"),
+        Replacement("MingLiU", "TC", mono = true),
+        Replacement("Microsoft JhengHei", "TC"),
+    )
+
+    fun ensure(context: Context) {
+        val paths = WineRuntime.Paths(context)
+        val scale = DisplayScale.get(context)
+        val fonts = CjkFonts.find()
+        val marker = File(paths.prefix, ".lunaris")
+        val applied = marker.takeIf { it.isFile }?.readLines().orEmpty()
+        val state = listOf("$VERSION", "$scale", "${fonts?.file}", "${fonts?.families}")
+        if (applied == state) return
+
+        if (!File(paths.prefix, "system.reg").isFile) WineRuntime.run(context, paths.wine, listOf("wineboot", "--init"))
+        fonts?.let { link(it.file, File(paths.prefix, "drive_c/windows/Fonts")) }
+        File(paths.prefix, "drive_c/$REG_FILE").writeBytes(registry(scale, fonts))
+        WineRuntime.run(context, paths.wine, listOf("regedit", "/S", "C:\\$REG_FILE"))
+        // Each session reads the system DPI once; programs still open close here.
+        if (applied.getOrNull(1) != "$scale") WineRuntime.run(context, paths.server, listOf("-k"))
+        marker.writeText(state.joinToString("\n"))
+    }
+
+    private fun link(font: File, dir: File) {
+        dir.mkdirs()
+        val link = File(dir, font.name)
+        if (runCatching { Os.readlink(link.path) }.getOrNull() == font.path) return
+        link.delete()
+        Os.symlink(font.path, link.path)
+    }
+
+    private fun registry(scale: Int, fonts: CjkFonts?): ByteArray {
+        val dpi = 96 * scale / 100
+        val text = buildString {
+            append("Windows Registry Editor Version 5.00\n")
+            key("HKEY_CURRENT_USER\\Control Panel\\Desktop")
+            dword("LogPixels", dpi)
+            key("HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Hardware Profiles\\Current\\Software\\Fonts")
+            dword("LogPixels", dpi)
+            if (fonts != null) {
+                key(SYSTEM_LINK)
+                LINKED.forEach { name -> multiString(name, fonts.families.map { "${fonts.file.name},$it" }) }
+                key(REPLACEMENTS)
+                REPLACED.forEach { string(it.name, fonts.family(it.region, it.mono)) }
+            }
+        }
+        // regedit wants UTF-16 with a byte order mark for version 5 files.
+        return byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + text.replace("\n", "\r\n").toByteArray(Charsets.UTF_16LE)
+    }
+
+    private fun StringBuilder.key(path: String) = append("\n[$path]\n")
+
+    private fun StringBuilder.dword(name: String, value: Int) =
+        append(String.format(Locale.ROOT, "\"%s\"=dword:%08x\n", name, value))
+
+    private fun StringBuilder.string(name: String, value: String) = append("\"$name\"=\"$value\"\n")
+
+    private fun StringBuilder.multiString(name: String, values: List<String>) {
+        val bytes = values.joinToString("") { "$it\u0000" }.plus("\u0000").toByteArray(Charsets.UTF_16LE)
+        append("\"$name\"=hex(7):")
+        append(bytes.joinToString(",") { String.format(Locale.ROOT, "%02x", it) })
+        append("\n")
+    }
+}
