@@ -18,6 +18,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import studio.arite.lunaris.BuildConfig
+import studio.arite.lunaris.display.Compositor
 import studio.arite.lunaris.runtime.RuntimeService
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -107,6 +108,7 @@ internal object DevBridge {
                 "GET" to "/icon" -> respond(out, 200, icon(req), "image/png")
                 "PUT" to "/install", "POST" to "/install" -> respond(out, 200, install(req))
                 "POST" to "/start" -> respond(out, 200, startActivity(req))
+                "POST" to "/ime" -> respond(out, 200, ime(req))
                 else -> respond(out, 404, "not found\n")
             }
         } catch (e: Exception) {
@@ -240,6 +242,17 @@ internal object DevBridge {
             else app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
         return "started $className\n"
+    }
+
+    /** Feeds text to the focused Wine window as if an IME produced it. */
+    private fun ime(req: Request): String {
+        val text = req.body.readBytes().toString(Charsets.UTF_8)
+        when (req.query["mode"]) {
+            "preedit" -> Compositor.text("", text)
+            "commit" -> Compositor.text(text, "")
+            else -> return "mode must be preedit or commit\n"
+        }
+        return "ok\n"
     }
 
     private fun icon(req: Request): ByteArray {

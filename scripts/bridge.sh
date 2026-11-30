@@ -40,6 +40,7 @@ usage: $(basename "$0") <command>
   icon [local png] [size]
   install [apk]
   start <activity class, e.g. .display.DisplayActivity>
+  ime <preedit|commit> <UTF-8 text file>
 EOF
     exit 2
 }
@@ -58,6 +59,7 @@ case "$cmd" in
     screenshot) call -o "${1:-screenshot.png}" "$base/screenshot" && echo "${1:-screenshot.png}" ;;
     icon) call -o "${1:-icon.png}" "$base/icon?size=${2:-192}" && echo "${1:-icon.png}" ;;
     start) [[ $# -eq 1 ]] || usage; call --data-binary "$1" "$base/start" ;;
+    ime) [[ $# -eq 2 ]] || usage; call --data-binary "@$2" "$base/ime?mode=$1" ;;
     install) call -T "${1:-$root/app/build/outputs/apk/debug/app-debug.apk}" "$base/install" ;;
     *) usage ;;
 esac
