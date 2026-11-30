@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refreshes third_party/{wayland,libffi,xkeyboard-config} and the generated protocol code from the
+# Refreshes third_party/{wayland,libffi,wayland-protocols,xkeyboard-config} from the
 # verified sources that ../wayland/build.sh and ../wine/build.sh unpack. Run on Linux (WSL is fine).
 # Needs: xkb-data (xkeyboard-config).
 set -euo pipefail
@@ -13,10 +13,11 @@ ffi_build="$work/build-wayland/libffi"
 wine="$work/src/wine-11.23/dlls/winewayland.drv"
 scanner="$work/out/wayland-host/bin/wayland-scanner"
 protocols=(xdg-shell viewporter)
+proto="$root/third_party/wayland-protocols"
 
-rm -rf "$root/third_party/wayland" "$root/third_party/libffi" "$here/protocols"
+rm -rf "$root/third_party/wayland" "$root/third_party/libffi" "$proto"
 mkdir -p "$root/third_party/wayland/src" "$root/third_party/libffi/src/aarch64" \
-    "$root/third_party/libffi/include" "$here/protocols"
+    "$root/third_party/libffi/include" "$proto"
 
 dst="$root/third_party/wayland"
 cp "$wl/COPYING" "$dst/"
@@ -71,6 +72,6 @@ mkdir -p "$dst/rules"
 cp /usr/share/X11/xkb/rules/evdev.xml "$dst/rules/"
 
 for p in "${protocols[@]}"; do
-    "$scanner" -s private-code "$wine/$p.xml" "$here/protocols/$p-protocol.c"
-    "$scanner" -s server-header "$wine/$p.xml" "$here/protocols/$p-server-protocol.h"
+    "$scanner" -s private-code "$wine/$p.xml" "$proto/$p-protocol.c"
+    "$scanner" -s server-header "$wine/$p.xml" "$proto/$p-server-protocol.h"
 done

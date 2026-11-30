@@ -23,7 +23,7 @@ Lunaris is developed with the help of AI (Claude by Anthropic). Every change is 
 Copyright (C) 2026 Emin-G
 
 Lunaris is licensed under the [GNU General Public License v3.0 or later](LICENSE).
-Third-party components keep their own licenses.
+Third-party components keep their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Disclaimer
 

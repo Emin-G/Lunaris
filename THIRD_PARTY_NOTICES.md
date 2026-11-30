@@ -1,0 +1,33 @@
+# Third-party notices
+
+Lunaris itself is licensed under GPL-3.0-or-later. The projects below keep their own licenses;
+the full license texts live next to the code or ship with the built components.
+
+## In this repository
+
+| Project | Version | License | Path | Notes |
+| --- | --- | --- | --- | --- |
+| [Wayland](https://gitlab.freedesktop.org/wayland/wayland) | 1.26.0 | MIT | `third_party/wayland` | Server subset and generated core protocol code |
+| [libffi](https://github.com/libffi/libffi) | 3.8.2 | MIT | `third_party/libffi` | aarch64 `ffi_call` subset |
+| [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols) | as shipped in Wine 11.23 | MIT | `third_party/wayland-protocols` | Generated xdg-shell and viewporter code; notices are in each file |
+| [xkeyboard-config](https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config) | 2.41 | MIT / HPND | `third_party/xkeyboard-config` | US keymap compiled with libxkbcommon 1.13.2, and `rules/evdev.xml` |
+
+These are compiled into `liblunaris_compositor.so` or bundled with it, so their notices must
+also appear in the app.
+
+## Built from source by `components/`
+
+Not stored in this repository. These are built by the scripts under `components/` and
+distributed as Lunaris components, each with its license text.
+
+| Project | Version | License | Script |
+| --- | --- | --- | --- |
+| [GNU C Library](https://www.gnu.org/software/libc/) | 2.44 (patched) | LGPL-2.1-or-later | `components/glibc` |
+| [Wine](https://www.winehq.org/) | 11.23 (patched) | LGPL-2.1-or-later | `components/wine` |
+| [FreeType](https://freetype.org/) | 2.15.0 | FTL (chosen over GPL-2.0) | `components/freetype` |
+| Wayland client libraries | 1.26.0 | MIT | `components/wayland` |
+| libffi | 3.8.2 | MIT | `components/wayland` |
+| [libxkbcommon](https://xkbcommon.org/) | 1.13.2 | MIT | `components/wayland` |
+| [libxml2](https://gitlab.gnome.org/GNOME/libxml2) | 2.15.4 | MIT | `components/wayland` |
+| libgcc_s (Ubuntu `libgcc-s1-arm64-cross`) | GCC runtime | GPL-3.0-or-later with the GCC Runtime Library Exception | runtime library directory |
+| [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) runtime (mingw-w64, compiler-rt) | as used to build Wine | mingw-w64 terms; Apache-2.0 WITH LLVM-exception | linked into Wine's PE modules |
