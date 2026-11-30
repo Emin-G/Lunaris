@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Cross-builds ARM64 Wine (aarch64 + arm64ec PE) against Lunaris' glibc. Run on Linux (WSL is fine).
-# Needs: gcc gcc-aarch64-linux-gnu make flex bison, llvm-mingw, and ../glibc/build.sh output.
+# Needs: gcc gcc-aarch64-linux-gnu make flex bison pkgconf, llvm-mingw, and the output of
+# ../glibc/build.sh and ../wayland/build.sh.
 set -euo pipefail
 
 version=11.23
@@ -13,30 +14,36 @@ tools="$work/build-wine-tools"
 build="$work/build-wine"
 out="$work/out/wine"
 glibc="$work/out/glibc"
+wayland="$work/out/wayland"
 headers="${KERNEL_HEADERS:-$work/kernel-headers}"
 mingw="${LLVM_MINGW:-$(ls -d "$work"/toolchains/llvm-mingw-*-ubuntu-*-x86_64 | tail -1)}"
 
 [[ -f "$glibc/usr/lib64/libc.so" ]] || { echo "build glibc first" >&2; exit 1; }
+[[ -f "$wayland/usr/lib/libwayland-client.so" ]] || { echo "build wayland first" >&2; exit 1; }
 mkdir -p "$work/dl" "$work/src"
 [[ -f "$tarball" ]] || curl -fsS -o "$tarball" "https://dl.winehq.org/wine/source/${version%%.*}.x/wine-$version.tar.xz"
 echo "$sha256  $tarball" | sha256sum -c -
 
 rm -rf "$src" "$tools" "$build" "$out"
 tar -C "$work/src" -xf "$tarball"
-for p in "$here"/patches/*.patch; do [[ -e "$p" ]] && patch -d "$src" -p1 --forward < "$p"; done
+for p in "$here"/patches/*.patch; do patch -d "$src" -p1 --forward < "$p"; done
 
 without=(--without-x --without-freetype --without-fontconfig --without-gnutls --without-pulse
          --without-alsa --without-oss --without-dbus --without-sdl --without-cups --without-gstreamer
          --without-krb5 --without-netapi --without-opencl --without-pcap --without-sane --without-udev
-         --without-usb --without-v4l2 --without-vulkan --without-wayland --without-gphoto
+         --without-usb --without-v4l2 --without-vulkan --without-gphoto
          --without-capi --without-inotify --without-ffmpeg)
 
 # Host build tools (widl, winebuild, wrc, ...).
 mkdir -p "$tools"
-(cd "$tools" && "$src/configure" --enable-win64 --without-mingw --disable-tests "${without[@]}" && make -j"$(nproc)" __tooldeps__)
+(cd "$tools" && "$src/configure" --enable-win64 --without-mingw --disable-tests --without-wayland "${without[@]}" \
+    && make -j"$(nproc)" __tooldeps__)
 
 export PATH="$mingw/bin:$PATH"
-cc="aarch64-linux-gnu-gcc --sysroot=$glibc -isystem $headers -B$glibc/usr/lib64 -L$glibc/usr/lib64"
+export PKG_CONFIG=pkgconf PKG_CONFIG_SYSROOT_DIR="$wayland" PKG_CONFIG_PATH=
+export PKG_CONFIG_LIBDIR="$wayland/usr/lib/pkgconfig:$wayland/usr/share/pkgconfig"
+export WAYLAND_SCANNER="$work/out/wayland-host/bin/wayland-scanner"
+cc="aarch64-linux-gnu-gcc --sysroot=$glibc -isystem $headers -B$glibc/usr/lib64 -L$glibc/usr/lib64 -Wl,-rpath-link=$wayland/usr/lib"
 mkdir -p "$build"
 cd "$build"
 "$src/configure" \
