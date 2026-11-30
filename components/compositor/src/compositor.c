@@ -1,0 +1,1126 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Minimal Wayland compositor for Wine's winewayland.drv: wl_shm buffers are copied on commit and
+// composited on the CPU into an ANativeWindow; touch is forwarded as a pointer.
+#include "compositor.h"
+
+#include <android/log.h>
+#include <linux/input-event-codes.h>
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <time.h>
+#include <unistd.h>
+#include <wayland-server.h>
+
+#include "viewporter-server-protocol.h"
+#include "xdg-shell-server-protocol.h"
+
+#define TAG "LunarisCompositor"
+#define LOG(prio, ...) __android_log_print(ANDROID_LOG_##prio, TAG, __VA_ARGS__)
+
+// ANativeWindow RGBA_8888, read as a little-endian uint32: 0xAABBGGRR.
+#define BACKGROUND 0xff1a1416u
+
+struct image {
+    uint32_t *pixels;
+    int32_t width, height;
+    bool alpha;
+};
+
+struct viewport_state {
+    bool has_source;
+    double sx, sy, sw, sh;
+    int32_t dw, dh;
+};
+
+struct surface {
+    struct wl_resource *resource;
+    struct wl_list link;
+
+    struct wl_resource *buffer;
+    bool attached;
+    struct wl_listener buffer_destroy;
+    int32_t pending_scale, scale;
+    struct viewport_state pending_vp, vp;
+    struct wl_resource *viewport;
+    struct wl_list pending_frames, frames;
+    struct image image;
+
+    struct surface *parent;
+    struct wl_resource *subsurface;
+    int32_t pending_x, pending_y, x, y;
+    struct wl_list children; // bottom to top
+    struct wl_list child_link;
+
+    struct window *window;
+};
+
+struct window {
+    struct surface *surface;
+    struct wl_resource *xdg_surface, *toplevel;
+    struct wl_list link; // comp.windows, bottom to top
+    int32_t x, y;
+    bool configured, placed;
+};
+
+struct event {
+    int type;
+    float x, y;
+};
+
+enum { EV_WINDOW = 100 };
+
+#define QUEUE_SIZE 256
+
+static struct {
+    struct wl_display *display;
+    struct wl_event_loop *loop;
+    struct wl_list surfaces, windows, outputs, pointers;
+    int32_t width, height, dpi;
+    bool repaint_scheduled;
+
+    struct window *active, *moving;
+    struct surface *focus, *grab;
+    double px, py, move_dx, move_dy;
+    bool pressed;
+
+    pthread_mutex_t lock; // guards native and the queue
+    ANativeWindow *native;
+    int wake_fd;
+    struct event queue[QUEUE_SIZE];
+    unsigned head, tail;
+} comp = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake_fd = -1 };
+
+static uint32_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+static void list_unlink(struct wl_list *l)
+{
+    wl_list_remove(l);
+    wl_list_init(l);
+}
+
+static void unlink_resource(struct wl_resource *r)
+{
+    wl_list_remove(wl_resource_get_link(r));
+}
+
+// For interfaces whose requests we can ignore: only honour the destructor.
+static int inert_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
+                          union wl_argument *args)
+{
+    if (!strcmp(msg->name, "destroy") || !strcmp(msg->name, "release")) wl_resource_destroy(target);
+    return 0;
+}
+
+static struct wl_resource *create_inert(struct wl_client *client, const struct wl_interface *iface,
+                                        int version, uint32_t id, struct wl_list *list)
+{
+    struct wl_resource *r = wl_resource_create(client, iface, version, id);
+    if (!r) {
+        wl_client_post_no_memory(client);
+        return NULL;
+    }
+    wl_resource_set_dispatcher(r, inert_dispatch, NULL, NULL, list ? unlink_resource : NULL);
+    if (list) wl_list_insert(list, wl_resource_get_link(r));
+    return r;
+}
+
+static void surface_size(const struct surface *s, int32_t *w, int32_t *h)
+{
+    int32_t scale = s->scale > 0 ? s->scale : 1;
+    if (s->vp.dw > 0) {
+        *w = s->vp.dw;
+        *h = s->vp.dh;
+    } else if (s->vp.has_source) {
+        *w = (int32_t)s->vp.sw;
+        *h = (int32_t)s->vp.sh;
+    } else {
+        *w = s->image.width / scale;
+        *h = s->image.height / scale;
+    }
+}
+
+/* Rendering */
+
+struct target {
+    uint32_t *bits;
+    int32_t stride, width, height;
+};
+
+static inline uint32_t blend(uint32_t s, uint32_t d)
+{
+    uint32_t a = s >> 24;
+    if (a == 255) return s;
+    if (a == 0) return d;
+    uint32_t inv = 255 - a;
+    uint32_t rb = (((d & 0x00ff00ffu) * inv) >> 8) & 0x00ff00ffu;
+    uint32_t g = (((d & 0x0000ff00u) * inv) >> 8) & 0x0000ff00u;
+    return ((s & 0x00ffffffu) + rb + g) | 0xff000000u;
+}
+
+static inline int32_t clamp(int32_t v, int32_t lo, int32_t hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+static void draw_surface(struct target *t, const struct surface *s, int32_t x, int32_t y)
+{
+    const struct image *img = &s->image;
+    if (!img->pixels) return;
+
+    int32_t scale = s->scale > 0 ? s->scale : 1, dw, dh;
+    double sx = 0, sy = 0, sw = img->width, sh = img->height;
+    if (s->vp.has_source) {
+        sx = s->vp.sx * scale;
+        sy = s->vp.sy * scale;
+        sw = s->vp.sw * scale;
+        sh = s->vp.sh * scale;
+    }
+    surface_size(s, &dw, &dh);
+
+    int32_t x0 = x > 0 ? x : 0, y0 = y > 0 ? y : 0;
+    int32_t x1 = x + dw < t->width ? x + dw : t->width;
+    int32_t y1 = y + dh < t->height ? y + dh : t->height;
+    if (dw > 0 && dh > 0 && x0 < x1 && y0 < y1) {
+        double fx = sw / dw, fy = sh / dh;
+        int32_t first = (int32_t)sx + (x0 - x);
+        bool straight = fx == 1.0 && sx == (int32_t)sx && !img->alpha && first >= 0 &&
+                        first + (x1 - x0) <= img->width;
+        for (int32_t dy = y0; dy < y1; dy++) {
+            int32_t iy = clamp((int32_t)(sy + (dy - y + 0.5) * fy), 0, img->height - 1);
+            const uint32_t *src = img->pixels + (size_t)iy * img->width;
+            uint32_t *dst = t->bits + (size_t)dy * t->stride;
+            if (straight) {
+                memcpy(dst + x0, src + first, (size_t)(x1 - x0) * 4);
+                continue;
+            }
+            for (int32_t dx = x0; dx < x1; dx++) {
+                uint32_t p = src[clamp((int32_t)(sx + (dx - x + 0.5) * fx), 0, img->width - 1)];
+                dst[dx] = img->alpha ? blend(p, dst[dx]) : p;
+            }
+        }
+    }
+
+    const struct surface *c;
+    wl_list_for_each(c, &s->children, child_link) draw_surface(t, c, x + c->x, y + c->y);
+}
+
+static void fire_frames(void)
+{
+    uint32_t time = now_ms();
+    struct surface *s;
+    wl_list_for_each(s, &comp.surfaces, link) {
+        struct wl_resource *r, *tmp;
+        wl_resource_for_each_safe(r, tmp, &s->frames) {
+            wl_callback_send_done(r, time);
+            wl_resource_destroy(r);
+        }
+    }
+}
+
+static void repaint(void *data)
+{
+    comp.repaint_scheduled = false;
+    pthread_mutex_lock(&comp.lock);
+    ANativeWindow_Buffer buf;
+    if (comp.native && ANativeWindow_lock(comp.native, &buf, NULL) == 0) {
+        struct target t = { buf.bits, buf.stride, buf.width, buf.height };
+        for (int32_t y = 0; y < t.height; y++) {
+            uint32_t *row = t.bits + (size_t)y * t.stride;
+            for (int32_t x = 0; x < t.width; x++) row[x] = BACKGROUND;
+        }
+        struct window *w;
+        wl_list_for_each(w, &comp.windows, link) {
+            if (w->surface && w->placed) draw_surface(&t, w->surface, w->x, w->y);
+        }
+        ANativeWindow_unlockAndPost(comp.native);
+    }
+    pthread_mutex_unlock(&comp.lock);
+    fire_frames();
+}
+
+static void schedule_repaint(void)
+{
+    if (comp.repaint_scheduled) return;
+    comp.repaint_scheduled = true;
+    wl_event_loop_add_idle(comp.loop, repaint, NULL);
+}
+
+/* Windows */
+
+static void send_configure(struct window *w)
+{
+    struct wl_array states;
+    wl_array_init(&states);
+    if (w == comp.active) {
+        uint32_t *state = wl_array_add(&states, sizeof *state);
+        if (state) *state = XDG_TOPLEVEL_STATE_ACTIVATED;
+    }
+    xdg_toplevel_send_configure(w->toplevel, 0, 0, &states);
+    wl_array_release(&states);
+    xdg_surface_send_configure(w->xdg_surface, wl_display_next_serial(comp.display));
+}
+
+static void activate(struct window *w)
+{
+    if (w) {
+        list_unlink(&w->link);
+        wl_list_insert(comp.windows.prev, &w->link);
+    }
+    if (w == comp.active) return;
+    struct window *old = comp.active;
+    comp.active = w;
+    if (old && old->toplevel && old->configured) send_configure(old);
+    if (w && w->toplevel && w->configured) send_configure(w);
+}
+
+static void place(struct window *w)
+{
+    int32_t width, height, count = 0;
+    struct window *other;
+    wl_list_for_each(other, &comp.windows, link) count += other->placed;
+    surface_size(w->surface, &width, &height);
+    int32_t offset = (count % 8) * 32;
+    w->x = clamp((comp.width - width) / 2 + offset, 0, comp.width > width ? comp.width - width : 0);
+    w->y = clamp((comp.height - height) / 2 + offset, 0, comp.height > height ? comp.height - height : 0);
+    w->placed = true;
+    LOG(INFO, "placed %dx%d (buffer %dx%d scale %d) at %d,%d", width, height, w->surface->image.width,
+        w->surface->image.height, w->surface->scale, w->x, w->y);
+    activate(w);
+}
+
+static struct window *root_window(struct surface *s)
+{
+    while (s->parent) s = s->parent;
+    return s->window && s->window->toplevel ? s->window : NULL;
+}
+
+/* wl_surface */
+
+static void copy_buffer(struct surface *s, struct wl_resource *buffer)
+{
+    struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
+    if (!shm) {
+        LOG(WARN, "ignoring non-shm buffer");
+        return;
+    }
+    int32_t w = wl_shm_buffer_get_width(shm), h = wl_shm_buffer_get_height(shm);
+    int32_t stride = wl_shm_buffer_get_stride(shm);
+    struct image *img = &s->image;
+    if (img->width != w || img->height != h || !img->pixels) {
+        free(img->pixels);
+        *img = (struct image){ .pixels = malloc((size_t)w * h * 4), .width = w, .height = h };
+        if (!img->pixels) {
+            *img = (struct image){ 0 };
+            return;
+        }
+    }
+    img->alpha = wl_shm_buffer_get_format(shm) == WL_SHM_FORMAT_ARGB8888;
+    uint32_t fill = img->alpha ? 0 : 0xff000000u;
+
+    wl_shm_buffer_begin_access(shm);
+    const uint8_t *data = wl_shm_buffer_get_data(shm);
+    for (int32_t y = 0; y < h; y++) {
+        const uint32_t *src = (const uint32_t *)(data + (size_t)y * stride);
+        uint32_t *dst = img->pixels + (size_t)y * w;
+        for (int32_t x = 0; x < w; x++) {
+            uint32_t p = src[x];
+            dst[x] = (p & 0xff00ff00u) | ((p >> 16) & 0xffu) | ((p & 0xffu) << 16) | fill;
+        }
+    }
+    wl_shm_buffer_end_access(shm);
+}
+
+static void set_buffer(struct surface *s, struct wl_resource *buffer)
+{
+    if (s->buffer) wl_list_remove(&s->buffer_destroy.link);
+    s->buffer = buffer;
+    if (buffer) wl_resource_add_destroy_listener(buffer, &s->buffer_destroy);
+}
+
+static void handle_buffer_destroy(struct wl_listener *listener, void *data)
+{
+    struct surface *s = wl_container_of(listener, s, buffer_destroy);
+    wl_list_remove(&s->buffer_destroy.link);
+    s->buffer = NULL;
+}
+
+static void destroy_resource(struct wl_client *client, struct wl_resource *r)
+{
+    wl_resource_destroy(r);
+}
+
+static void surface_attach(struct wl_client *client, struct wl_resource *r, struct wl_resource *buffer,
+                           int32_t x, int32_t y)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    set_buffer(s, buffer);
+    s->attached = true;
+}
+
+static void surface_damage(struct wl_client *client, struct wl_resource *r, int32_t x, int32_t y,
+                           int32_t w, int32_t h)
+{
+}
+
+static void surface_frame(struct wl_client *client, struct wl_resource *r, uint32_t id)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    struct wl_resource *cb = wl_resource_create(client, &wl_callback_interface, 1, id);
+    if (!cb) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(cb, NULL, NULL, unlink_resource);
+    wl_list_insert(&s->pending_frames, wl_resource_get_link(cb));
+}
+
+static void surface_set_region(struct wl_client *client, struct wl_resource *r, struct wl_resource *region)
+{
+}
+
+static void surface_commit(struct wl_client *client, struct wl_resource *r)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    s->scale = s->pending_scale;
+    s->vp = s->pending_vp;
+    if (s->attached) {
+        s->attached = false;
+        if (s->buffer) {
+            copy_buffer(s, s->buffer);
+            wl_buffer_send_release(s->buffer);
+            set_buffer(s, NULL);
+        } else {
+            free(s->image.pixels);
+            s->image = (struct image){ 0 };
+        }
+    }
+    struct surface *c;
+    wl_list_for_each(c, &s->children, child_link) {
+        c->x = c->pending_x;
+        c->y = c->pending_y;
+    }
+    wl_list_insert_list(&s->frames, &s->pending_frames);
+    wl_list_init(&s->pending_frames);
+
+    struct window *w = s->window;
+    if (w && w->toplevel) {
+        if (!w->configured) {
+            w->configured = true;
+            send_configure(w);
+        } else if (!w->placed && s->image.pixels) {
+            place(w);
+        }
+    }
+    schedule_repaint();
+}
+
+static void surface_set_buffer_transform(struct wl_client *client, struct wl_resource *r, int32_t transform)
+{
+}
+
+static void surface_set_buffer_scale(struct wl_client *client, struct wl_resource *r, int32_t scale)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    s->pending_scale = scale;
+}
+
+static const struct wl_surface_interface surface_impl = {
+    .destroy = destroy_resource,
+    .attach = surface_attach,
+    .damage = surface_damage,
+    .frame = surface_frame,
+    .set_opaque_region = surface_set_region,
+    .set_input_region = surface_set_region,
+    .commit = surface_commit,
+    .set_buffer_transform = surface_set_buffer_transform,
+    .set_buffer_scale = surface_set_buffer_scale,
+    .damage_buffer = surface_damage,
+};
+
+static void destroy_frames(struct wl_list *frames)
+{
+    struct wl_resource *cb, *tmp;
+    wl_resource_for_each_safe(cb, tmp, frames) wl_resource_destroy(cb);
+}
+
+static void surface_free(struct wl_resource *r)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    if (comp.focus == s) comp.focus = NULL;
+    if (comp.grab == s) comp.grab = NULL;
+    struct surface *c, *tmp;
+    wl_list_for_each_safe(c, tmp, &s->children, child_link) {
+        c->parent = NULL;
+        list_unlink(&c->child_link);
+    }
+    list_unlink(&s->child_link);
+    if (s->window) {
+        list_unlink(&s->window->link);
+        s->window->surface = NULL;
+    }
+    if (s->viewport) wl_resource_set_user_data(s->viewport, NULL);
+    if (s->subsurface) wl_resource_set_user_data(s->subsurface, NULL);
+    set_buffer(s, NULL);
+    destroy_frames(&s->pending_frames);
+    destroy_frames(&s->frames);
+    free(s->image.pixels);
+    wl_list_remove(&s->link);
+    free(s);
+    schedule_repaint();
+}
+
+/* wl_compositor */
+
+static void compositor_create_surface(struct wl_client *client, struct wl_resource *r, uint32_t id)
+{
+    struct surface *s = calloc(1, sizeof *s);
+    struct wl_resource *res = s ? wl_resource_create(client, &wl_surface_interface,
+                                                     wl_resource_get_version(r), id) : NULL;
+    if (!res) {
+        free(s);
+        wl_client_post_no_memory(client);
+        return;
+    }
+    s->resource = res;
+    s->scale = s->pending_scale = 1;
+    s->vp.dw = s->pending_vp.dw = -1;
+    s->buffer_destroy.notify = handle_buffer_destroy;
+    wl_list_init(&s->pending_frames);
+    wl_list_init(&s->frames);
+    wl_list_init(&s->children);
+    wl_list_init(&s->child_link);
+    wl_list_insert(&comp.surfaces, &s->link);
+    wl_resource_set_implementation(res, &surface_impl, s, surface_free);
+}
+
+static void compositor_create_region(struct wl_client *client, struct wl_resource *r, uint32_t id)
+{
+    create_inert(client, &wl_region_interface, 1, id, NULL);
+}
+
+static const struct wl_compositor_interface compositor_impl = {
+    .create_surface = compositor_create_surface,
+    .create_region = compositor_create_region,
+};
+
+static void bind_compositor(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+    struct wl_resource *r = wl_resource_create(client, &wl_compositor_interface, version, id);
+    if (!r) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(r, &compositor_impl, NULL, NULL);
+}
+
+/* wl_subcompositor */
+
+static void subsurface_destroy(struct wl_client *client, struct wl_resource *r)
+{
+    wl_resource_destroy(r);
+}
+
+static void subsurface_set_position(struct wl_client *client, struct wl_resource *r, int32_t x, int32_t y)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    if (!s) return;
+    s->pending_x = x;
+    s->pending_y = y;
+}
+
+static void subsurface_restack(struct wl_resource *r, struct wl_resource *sibling_res, bool above)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    struct surface *sibling = wl_resource_get_user_data(sibling_res);
+    if (!s || !s->parent || !sibling) return;
+    list_unlink(&s->child_link);
+    if (sibling == s->parent)
+        wl_list_insert(&s->parent->children, &s->child_link);
+    else if (above)
+        wl_list_insert(&sibling->child_link, &s->child_link);
+    else
+        wl_list_insert(sibling->child_link.prev, &s->child_link);
+    schedule_repaint();
+}
+
+static void subsurface_place_above(struct wl_client *client, struct wl_resource *r, struct wl_resource *sibling)
+{
+    subsurface_restack(r, sibling, true);
+}
+
+static void subsurface_place_below(struct wl_client *client, struct wl_resource *r, struct wl_resource *sibling)
+{
+    subsurface_restack(r, sibling, false);
+}
+
+static void subsurface_set_sync(struct wl_client *client, struct wl_resource *r)
+{
+}
+
+static const struct wl_subsurface_interface subsurface_impl = {
+    .destroy = subsurface_destroy,
+    .set_position = subsurface_set_position,
+    .place_above = subsurface_place_above,
+    .place_below = subsurface_place_below,
+    .set_sync = subsurface_set_sync,
+    .set_desync = subsurface_set_sync,
+};
+
+static void subsurface_free(struct wl_resource *r)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    if (!s) return;
+    s->subsurface = NULL;
+    s->parent = NULL;
+    list_unlink(&s->child_link);
+    schedule_repaint();
+}
+
+static void subcompositor_get_subsurface(struct wl_client *client, struct wl_resource *r, uint32_t id,
+                                         struct wl_resource *surface_res, struct wl_resource *parent_res)
+{
+    struct surface *s = wl_resource_get_user_data(surface_res);
+    struct surface *parent = wl_resource_get_user_data(parent_res);
+    if (s->subsurface || s->window) {
+        wl_resource_post_error(r, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE, "surface already has a role");
+        return;
+    }
+    struct wl_resource *res = wl_resource_create(client, &wl_subsurface_interface, 1, id);
+    if (!res) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(res, &subsurface_impl, s, subsurface_free);
+    s->subsurface = res;
+    s->parent = parent;
+    wl_list_insert(parent->children.prev, &s->child_link);
+}
+
+static const struct wl_subcompositor_interface subcompositor_impl = {
+    .destroy = destroy_resource,
+    .get_subsurface = subcompositor_get_subsurface,
+};
+
+static void bind_subcompositor(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+    struct wl_resource *r = wl_resource_create(client, &wl_subcompositor_interface, version, id);
+    if (!r) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(r, &subcompositor_impl, NULL, NULL);
+}
+
+/* wp_viewporter */
+
+static void viewport_set_source(struct wl_client *client, struct wl_resource *r, wl_fixed_t x, wl_fixed_t y,
+                                wl_fixed_t w, wl_fixed_t h)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    if (!s) return;
+    struct viewport_state *vp = &s->pending_vp;
+    vp->has_source = !(x == wl_fixed_from_int(-1) && y == x && w == x && h == x);
+    vp->sx = wl_fixed_to_double(x);
+    vp->sy = wl_fixed_to_double(y);
+    vp->sw = wl_fixed_to_double(w);
+    vp->sh = wl_fixed_to_double(h);
+}
+
+static void viewport_set_destination(struct wl_client *client, struct wl_resource *r, int32_t w, int32_t h)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    if (!s) return;
+    s->pending_vp.dw = w;
+    s->pending_vp.dh = h;
+}
+
+static const struct wp_viewport_interface viewport_impl = {
+    .destroy = destroy_resource,
+    .set_source = viewport_set_source,
+    .set_destination = viewport_set_destination,
+};
+
+static void viewport_free(struct wl_resource *r)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    if (!s) return;
+    s->viewport = NULL;
+    s->pending_vp = (struct viewport_state){ .dw = -1 };
+}
+
+static void viewporter_get_viewport(struct wl_client *client, struct wl_resource *r, uint32_t id,
+                                    struct wl_resource *surface_res)
+{
+    struct surface *s = wl_resource_get_user_data(surface_res);
+    if (s->viewport) {
+        wl_resource_post_error(r, WP_VIEWPORTER_ERROR_VIEWPORT_EXISTS, "surface already has a viewport");
+        return;
+    }
+    struct wl_resource *res = wl_resource_create(client, &wp_viewport_interface, 1, id);
+    if (!res) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(res, &viewport_impl, s, viewport_free);
+    s->viewport = res;
+}
+
+static const struct wp_viewporter_interface viewporter_impl = {
+    .destroy = destroy_resource,
+    .get_viewport = viewporter_get_viewport,
+};
+
+static void bind_viewporter(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+    struct wl_resource *r = wl_resource_create(client, &wp_viewporter_interface, version, id);
+    if (!r) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(r, &viewporter_impl, NULL, NULL);
+}
+
+/* xdg_shell */
+
+static int toplevel_dispatch(const void *impl, void *target, uint32_t opcode, const struct wl_message *msg,
+                             union wl_argument *args)
+{
+    struct wl_resource *r = target;
+    struct window *w = wl_resource_get_user_data(r);
+    if (!strcmp(msg->name, "destroy")) {
+        wl_resource_destroy(r);
+    } else if (!strcmp(msg->name, "set_title")) {
+        LOG(INFO, "toplevel title: %s", args[0].s ? args[0].s : "");
+    } else if (!strcmp(msg->name, "move") && w && comp.pressed) {
+        comp.moving = w;
+        comp.move_dx = comp.px - w->x;
+        comp.move_dy = comp.py - w->y;
+    }
+    return 0;
+}
+
+static void toplevel_free(struct wl_resource *r)
+{
+    struct window *w = wl_resource_get_user_data(r);
+    if (!w) return;
+    w->toplevel = NULL;
+    w->configured = w->placed = false;
+    list_unlink(&w->link);
+    if (comp.moving == w) comp.moving = NULL;
+    if (comp.active == w) comp.active = NULL;
+    schedule_repaint();
+}
+
+static void xdg_surface_get_toplevel(struct wl_client *client, struct wl_resource *r, uint32_t id)
+{
+    struct window *w = wl_resource_get_user_data(r);
+    if (!w || !w->surface || w->toplevel) {
+        wl_resource_post_error(r, XDG_SURFACE_ERROR_ALREADY_CONSTRUCTED, "xdg_surface already has a role");
+        return;
+    }
+    struct wl_resource *res = wl_resource_create(client, &xdg_toplevel_interface, wl_resource_get_version(r), id);
+    if (!res) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_dispatcher(res, toplevel_dispatch, NULL, w, toplevel_free);
+    w->toplevel = res;
+    wl_list_insert(comp.windows.prev, &w->link);
+}
+
+static void xdg_surface_get_popup(struct wl_client *client, struct wl_resource *r, uint32_t id,
+                                  struct wl_resource *parent, struct wl_resource *positioner)
+{
+    LOG(WARN, "xdg_popup is not supported");
+    create_inert(client, &xdg_popup_interface, wl_resource_get_version(r), id, NULL);
+}
+
+static void xdg_surface_set_window_geometry(struct wl_client *client, struct wl_resource *r, int32_t x,
+                                            int32_t y, int32_t w, int32_t h)
+{
+}
+
+static void xdg_surface_ack_configure(struct wl_client *client, struct wl_resource *r, uint32_t serial)
+{
+}
+
+static const struct xdg_surface_interface xdg_surface_impl = {
+    .destroy = destroy_resource,
+    .get_toplevel = xdg_surface_get_toplevel,
+    .get_popup = xdg_surface_get_popup,
+    .set_window_geometry = xdg_surface_set_window_geometry,
+    .ack_configure = xdg_surface_ack_configure,
+};
+
+static void xdg_surface_free(struct wl_resource *r)
+{
+    struct window *w = wl_resource_get_user_data(r);
+    if (w->toplevel) wl_resource_set_user_data(w->toplevel, NULL);
+    if (w->surface) w->surface->window = NULL;
+    list_unlink(&w->link);
+    if (comp.moving == w) comp.moving = NULL;
+    if (comp.active == w) comp.active = NULL;
+    free(w);
+    schedule_repaint();
+}
+
+static void wm_base_get_xdg_surface(struct wl_client *client, struct wl_resource *r, uint32_t id,
+                                    struct wl_resource *surface_res)
+{
+    struct surface *s = wl_resource_get_user_data(surface_res);
+    if (s->window || s->subsurface) {
+        wl_resource_post_error(r, XDG_WM_BASE_ERROR_ROLE, "surface already has a role");
+        return;
+    }
+    struct window *w = calloc(1, sizeof *w);
+    struct wl_resource *res = w ? wl_resource_create(client, &xdg_surface_interface,
+                                                     wl_resource_get_version(r), id) : NULL;
+    if (!res) {
+        free(w);
+        wl_client_post_no_memory(client);
+        return;
+    }
+    w->surface = s;
+    w->xdg_surface = res;
+    wl_list_init(&w->link);
+    s->window = w;
+    wl_resource_set_implementation(res, &xdg_surface_impl, w, xdg_surface_free);
+}
+
+static void wm_base_create_positioner(struct wl_client *client, struct wl_resource *r, uint32_t id)
+{
+    create_inert(client, &xdg_positioner_interface, wl_resource_get_version(r), id, NULL);
+}
+
+static void wm_base_pong(struct wl_client *client, struct wl_resource *r, uint32_t serial)
+{
+}
+
+static const struct xdg_wm_base_interface wm_base_impl = {
+    .destroy = destroy_resource,
+    .create_positioner = wm_base_create_positioner,
+    .get_xdg_surface = wm_base_get_xdg_surface,
+    .pong = wm_base_pong,
+};
+
+static void bind_wm_base(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+    struct wl_resource *r = wl_resource_create(client, &xdg_wm_base_interface, version, id);
+    if (!r) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(r, &wm_base_impl, NULL, NULL);
+}
+
+/* wl_output */
+
+static void send_output(struct wl_resource *r)
+{
+    int32_t dpi = comp.dpi > 0 ? comp.dpi : 160;
+    wl_output_send_geometry(r, 0, 0, comp.width * 254 / (dpi * 10), comp.height * 254 / (dpi * 10),
+                            WL_OUTPUT_SUBPIXEL_UNKNOWN, "Lunaris", "Display", WL_OUTPUT_TRANSFORM_NORMAL);
+    wl_output_send_mode(r, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, comp.width, comp.height, 60000);
+    if (wl_resource_get_version(r) >= WL_OUTPUT_SCALE_SINCE_VERSION) wl_output_send_scale(r, 1);
+    if (wl_resource_get_version(r) >= WL_OUTPUT_DONE_SINCE_VERSION) wl_output_send_done(r);
+}
+
+static void bind_output(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+    struct wl_resource *r = create_inert(client, &wl_output_interface, version, id, &comp.outputs);
+    if (r) send_output(r);
+}
+
+/* wl_seat */
+
+#define for_each_pointer(r, client)                         \
+    wl_resource_for_each(r, &comp.pointers)                 \
+        if (wl_resource_get_client(r) == (client))
+
+static void pointer_frame(struct wl_resource *r)
+{
+    if (wl_resource_get_version(r) >= WL_POINTER_FRAME_SINCE_VERSION) wl_pointer_send_frame(r);
+}
+
+static bool local_coords(struct surface *s, wl_fixed_t *x, wl_fixed_t *y)
+{
+    int32_t ox = 0, oy = 0;
+    struct surface *root = s;
+    for (; root->parent; root = root->parent) {
+        ox += root->x;
+        oy += root->y;
+    }
+    if (!root->window || !root->window->toplevel) return false;
+    *x = wl_fixed_from_double(comp.px - root->window->x - ox);
+    *y = wl_fixed_from_double(comp.py - root->window->y - oy);
+    return true;
+}
+
+static void pointer_enter(struct surface *s)
+{
+    wl_fixed_t x, y;
+    if (!local_coords(s, &x, &y)) return;
+    uint32_t serial = wl_display_next_serial(comp.display);
+    struct wl_resource *r;
+    for_each_pointer(r, wl_resource_get_client(s->resource)) {
+        wl_pointer_send_enter(r, serial, s->resource, x, y);
+        pointer_frame(r);
+    }
+}
+
+static void pointer_leave(struct surface *s)
+{
+    uint32_t serial = wl_display_next_serial(comp.display);
+    struct wl_resource *r;
+    for_each_pointer(r, wl_resource_get_client(s->resource)) {
+        wl_pointer_send_leave(r, serial, s->resource);
+        pointer_frame(r);
+    }
+}
+
+static void pointer_motion(struct surface *s)
+{
+    wl_fixed_t x, y;
+    if (!local_coords(s, &x, &y)) return;
+    uint32_t time = now_ms();
+    struct wl_resource *r;
+    for_each_pointer(r, wl_resource_get_client(s->resource)) {
+        wl_pointer_send_motion(r, time, x, y);
+        pointer_frame(r);
+    }
+}
+
+static void pointer_button(struct surface *s, uint32_t state)
+{
+    uint32_t serial = wl_display_next_serial(comp.display), time = now_ms();
+    struct wl_resource *r;
+    for_each_pointer(r, wl_resource_get_client(s->resource)) {
+        wl_pointer_send_button(r, serial, time, BTN_LEFT, state);
+        pointer_frame(r);
+    }
+}
+
+static struct surface *hit_tree(struct surface *s, int32_t x, int32_t y)
+{
+    if (!s->image.pixels) return NULL;
+    struct surface *c;
+    wl_list_for_each_reverse(c, &s->children, child_link) {
+        struct surface *hit = hit_tree(c, x + c->x, y + c->y);
+        if (hit) return hit;
+    }
+    int32_t w, h;
+    surface_size(s, &w, &h);
+    return comp.px >= x && comp.py >= y && comp.px < x + w && comp.py < y + h ? s : NULL;
+}
+
+static struct surface *hit_test(void)
+{
+    struct window *w;
+    wl_list_for_each_reverse(w, &comp.windows, link) {
+        if (!w->surface || !w->placed) continue;
+        struct surface *s = hit_tree(w->surface, w->x, w->y);
+        if (s) return s;
+    }
+    return NULL;
+}
+
+static void pointer_moved(float x, float y)
+{
+    comp.px = x;
+    comp.py = y;
+    if (comp.moving) {
+        comp.moving->x = (int32_t)(x - comp.move_dx);
+        comp.moving->y = (int32_t)(y - comp.move_dy);
+        schedule_repaint();
+        return;
+    }
+    struct surface *target = comp.pressed ? comp.grab : hit_test();
+    if (target != comp.focus) {
+        if (comp.focus) pointer_leave(comp.focus);
+        comp.focus = target;
+        if (target) pointer_enter(target);
+    } else if (target) {
+        pointer_motion(target);
+    }
+}
+
+static void handle_pointer(const struct event *ev)
+{
+    switch (ev->type) {
+    case LUNARIS_POINTER_DOWN:
+        pointer_moved(ev->x, ev->y);
+        comp.pressed = true;
+        comp.grab = comp.focus;
+        if (comp.grab) {
+            activate(root_window(comp.grab));
+            pointer_button(comp.grab, WL_POINTER_BUTTON_STATE_PRESSED);
+            schedule_repaint();
+        }
+        break;
+    case LUNARIS_POINTER_MOVE:
+        pointer_moved(ev->x, ev->y);
+        break;
+    case LUNARIS_POINTER_UP:
+        pointer_moved(ev->x, ev->y);
+        if (comp.grab && !comp.moving) pointer_button(comp.grab, WL_POINTER_BUTTON_STATE_RELEASED);
+        comp.moving = NULL;
+        comp.pressed = false;
+        comp.grab = NULL;
+        pointer_moved(ev->x, ev->y);
+        break;
+    }
+}
+
+static void seat_get_pointer(struct wl_client *client, struct wl_resource *r, uint32_t id)
+{
+    create_inert(client, &wl_pointer_interface, wl_resource_get_version(r), id, &comp.pointers);
+}
+
+static void seat_get_keyboard(struct wl_client *client, struct wl_resource *r, uint32_t id)
+{
+    create_inert(client, &wl_keyboard_interface, wl_resource_get_version(r), id, NULL);
+}
+
+static void seat_get_touch(struct wl_client *client, struct wl_resource *r, uint32_t id)
+{
+    create_inert(client, &wl_touch_interface, wl_resource_get_version(r), id, NULL);
+}
+
+static const struct wl_seat_interface seat_impl = {
+    .get_pointer = seat_get_pointer,
+    .get_keyboard = seat_get_keyboard,
+    .get_touch = seat_get_touch,
+    .release = destroy_resource,
+};
+
+static void bind_seat(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+    struct wl_resource *r = wl_resource_create(client, &wl_seat_interface, version, id);
+    if (!r) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(r, &seat_impl, NULL, NULL);
+    wl_seat_send_capabilities(r, WL_SEAT_CAPABILITY_POINTER);
+    if (version >= WL_SEAT_NAME_SINCE_VERSION) wl_seat_send_name(r, "seat0");
+}
+
+/* Main loop */
+
+static void resize_output(void)
+{
+    pthread_mutex_lock(&comp.lock);
+    int32_t w = comp.native ? ANativeWindow_getWidth(comp.native) : 0;
+    int32_t h = comp.native ? ANativeWindow_getHeight(comp.native) : 0;
+    pthread_mutex_unlock(&comp.lock);
+    if (w <= 0 || h <= 0 || (w == comp.width && h == comp.height)) return;
+    comp.width = w;
+    comp.height = h;
+    struct wl_resource *r;
+    wl_resource_for_each(r, &comp.outputs) send_output(r);
+}
+
+static int handle_wake(int fd, uint32_t mask, void *data)
+{
+    uint64_t count;
+    if (read(fd, &count, sizeof count) < 0) return 0;
+    struct event events[QUEUE_SIZE];
+    unsigned n = 0;
+    pthread_mutex_lock(&comp.lock);
+    while (comp.head != comp.tail) events[n++] = comp.queue[comp.head++ % QUEUE_SIZE];
+    pthread_mutex_unlock(&comp.lock);
+    for (unsigned i = 0; i < n; i++) {
+        if (events[i].type == EV_WINDOW) {
+            resize_output();
+            schedule_repaint();
+        } else {
+            handle_pointer(&events[i]);
+        }
+    }
+    return 0;
+}
+
+static void push_event(struct event ev)
+{
+    pthread_mutex_lock(&comp.lock);
+    bool ok = comp.tail - comp.head < QUEUE_SIZE;
+    if (ok) comp.queue[comp.tail++ % QUEUE_SIZE] = ev;
+    pthread_mutex_unlock(&comp.lock);
+    uint64_t one = 1;
+    if (ok && comp.wake_fd >= 0 && write(comp.wake_fd, &one, sizeof one) < 0) LOG(WARN, "wake failed");
+}
+
+static void log_handler(const char *fmt, va_list ap)
+{
+    __android_log_vprint(ANDROID_LOG_WARN, TAG, fmt, ap);
+}
+
+static void *run(void *arg)
+{
+    wl_display_run(comp.display);
+    return NULL;
+}
+
+bool lunaris_compositor_start(const char *socket_path, int32_t width, int32_t height, int32_t dpi)
+{
+    if (comp.display) return true;
+    wl_log_set_handler_server(log_handler);
+    wl_list_init(&comp.surfaces);
+    wl_list_init(&comp.windows);
+    wl_list_init(&comp.outputs);
+    wl_list_init(&comp.pointers);
+    comp.width = width;
+    comp.height = height;
+    comp.dpi = dpi;
+
+    struct wl_display *display = wl_display_create();
+    if (!display) return false;
+    if (wl_display_add_socket(display, socket_path) < 0) {
+        LOG(ERROR, "cannot listen on %s", socket_path);
+        wl_display_destroy(display);
+        return false;
+    }
+    comp.display = display;
+    comp.loop = wl_display_get_event_loop(display);
+    wl_display_init_shm(display);
+    wl_global_create(display, &wl_compositor_interface, 4, NULL, bind_compositor);
+    wl_global_create(display, &wl_subcompositor_interface, 1, NULL, bind_subcompositor);
+    wl_global_create(display, &wp_viewporter_interface, 1, NULL, bind_viewporter);
+    wl_global_create(display, &xdg_wm_base_interface, 2, NULL, bind_wm_base);
+    wl_global_create(display, &wl_output_interface, 2, NULL, bind_output);
+    wl_global_create(display, &wl_seat_interface, 5, NULL, bind_seat);
+
+    comp.wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    wl_event_loop_add_fd(comp.loop, comp.wake_fd, WL_EVENT_READABLE, handle_wake, NULL);
+
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, run, NULL) != 0) {
+        LOG(ERROR, "cannot start compositor thread");
+        return false;
+    }
+    pthread_detach(thread);
+    LOG(INFO, "listening on %s (%dx%d)", socket_path, width, height);
+    return true;
+}
+
+void lunaris_compositor_set_window(ANativeWindow *window)
+{
+    pthread_mutex_lock(&comp.lock);
+    if (comp.native) ANativeWindow_release(comp.native);
+    comp.native = window;
+    if (window) ANativeWindow_setBuffersGeometry(window, 0, 0, WINDOW_FORMAT_RGBA_8888);
+    pthread_mutex_unlock(&comp.lock);
+    push_event((struct event){ .type = EV_WINDOW });
+}
+
+void lunaris_compositor_pointer(int action, float x, float y)
+{
+    push_event((struct event){ .type = action, .x = x, .y = y });
+}

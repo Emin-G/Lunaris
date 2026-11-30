@@ -1,0 +1,13 @@
+#pragma once
+#define HAVE_ACCEPT4
+#define HAVE_BROKEN_MSG_CMSG_CLOEXEC 0
+#define HAVE_GETTID
+#define HAVE_MKOSTEMP
+#define HAVE_MREMAP
+#define HAVE_POSIX_FALLOCATE
+#define HAVE_PRCTL
+#define HAVE_STRNDUP
+#define HAVE_SYS_PRCTL_H
+#define HAVE_XUCRED_CR_PID 0
+#define PACKAGE "wayland"
+#define PACKAGE_VERSION "1.26.0"

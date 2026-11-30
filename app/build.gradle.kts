@@ -119,6 +119,13 @@ android {
             useLegacyPackaging = true
         }
     }
+
+    externalNativeBuild {
+        cmake {
+            path = rootProject.file("components/compositor/CMakeLists.txt")
+            version = "4.1.2"
+        }
+    }
 }
 
 androidComponents {
