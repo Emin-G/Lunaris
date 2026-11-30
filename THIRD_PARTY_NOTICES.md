@@ -25,6 +25,7 @@ distributed as Lunaris components, each with its license text.
 | [GNU C Library](https://www.gnu.org/software/libc/) | 2.44 (patched) | LGPL-2.1-or-later | `components/glibc` |
 | [Wine](https://www.winehq.org/) | 11.23 (patched) | LGPL-2.1-or-later | `components/wine` |
 | [FreeType](https://freetype.org/) | 2.15.0 | FTL (chosen over GPL-2.0) | `components/freetype` |
+| [FEX](https://github.com/FEX-Emu/FEX) (ARM64EC emulator DLL) | 2611.1 | MIT, with bundled fmt, range-v3, rpmalloc, unordered_dense, xxHash, cpp-optparse | `components/fex` |
 | Wayland client libraries | 1.26.0 | MIT | `components/wayland` |
 | libffi | 3.8.2 | MIT | `components/wayland` |
 | [libxkbcommon](https://xkbcommon.org/) | 1.13.2 | MIT | `components/wayland` |
