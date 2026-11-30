@@ -29,6 +29,16 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var tapY = 0f
     private var tapDecision = Runnable {}
     private var textInput = Compositor.TextInput(false, Rect())
+    private var pressPending = false
+    private var leftDown = false
+    private var rightClicked = false
+    private val rightClick = Runnable {
+        if (!pressPending) return@Runnable
+        pressPending = false
+        rightClicked = true
+        Compositor.pointer(Compositor.POINTER_DOWN, tapX, tapY, Compositor.BUTTON_RIGHT)
+        Compositor.pointer(Compositor.POINTER_UP, tapX, tapY, Compositor.BUTTON_RIGHT)
+    }
     private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop }
     private val caretReach by lazy { (CARET_REACH_DP * resources.displayMetrics.density).toInt() }
     private val keyboardMinHeight by lazy { (KEYBOARD_MIN_DP * resources.displayMetrics.density).toInt() }
@@ -49,7 +59,10 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         view = DisplayView(this)
         view.holder.addCallback(this)
-        view.setOnTouchListener { _, event -> onPointer(event) }
+        view.setOnTouchListener { _, event ->
+            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) onMouse(event) else onPointer(event)
+        }
+        view.setOnGenericMotionListener { _, event -> event.isFromSource(InputDevice.SOURCE_MOUSE) && onMouse(event) }
         setContentView(view)
         view.requestFocus()
     }
@@ -67,11 +80,27 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         super.onStop()
     }
 
+    /**
+     * One finger is the mouse: the button goes down once the finger moves (a drag) or lifts (a click),
+     * and holding still is a right click, as on Windows tablets. A quick two-finger tap toggles the
+     * soft keyboard until Lunaris has its own toolbar.
+     */
     private fun onPointer(event: MotionEvent): Boolean {
-        // A quick two-finger tap toggles the soft keyboard until Lunaris has its own toolbar.
         when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                view.finishComposition()
+                twoFingerStart = 0L
+                singleTap = true
+                tapX = event.x
+                tapY = event.y
+                pressPending = true
+                rightClicked = false
+                Compositor.pointer(Compositor.POINTER_MOVE, event.x, event.y)
+                view.postDelayed(rightClick, ViewConfiguration.getLongPressTimeout().toLong())
+            }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 singleTap = false
+                cancelPress()
                 if (event.pointerCount == 2) twoFingerStart = event.eventTime
             }
             MotionEvent.ACTION_POINTER_UP -> if (twoFingerStart != 0L &&
@@ -80,26 +109,73 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
                 twoFingerStart = 0L
                 toggleKeyboard()
             }
-            MotionEvent.ACTION_DOWN -> {
-                view.finishComposition()
-                twoFingerStart = 0L
-                singleTap = true
-                tapX = event.x
-                tapY = event.y
+            MotionEvent.ACTION_MOVE -> {
+                if (abs(event.x - tapX) > touchSlop || abs(event.y - tapY) > touchSlop) {
+                    singleTap = false
+                    if (pressPending) {
+                        cancelPress()
+                        Compositor.pointer(Compositor.POINTER_DOWN, tapX, tapY)
+                        leftDown = true
+                    }
+                }
+                if (leftDown) Compositor.pointer(Compositor.POINTER_MOVE, event.x, event.y)
             }
-            MotionEvent.ACTION_MOVE -> if (abs(event.x - tapX) > touchSlop || abs(event.y - tapY) > touchSlop) {
-                singleTap = false
+            MotionEvent.ACTION_UP -> {
+                if (pressPending) {
+                    cancelPress()
+                    Compositor.pointer(Compositor.POINTER_DOWN, event.x, event.y)
+                    leftDown = true
+                }
+                if (leftDown) Compositor.pointer(Compositor.POINTER_UP, event.x, event.y)
+                leftDown = false
+                if (singleTap && !rightClicked) onTap(event.x.toInt(), event.y.toInt())
             }
-            MotionEvent.ACTION_UP -> if (singleTap) onTap(event.x.toInt(), event.y.toInt())
+            MotionEvent.ACTION_CANCEL -> {
+                cancelPress()
+                if (leftDown) Compositor.pointer(Compositor.POINTER_UP, event.x, event.y)
+                leftDown = false
+            }
         }
-        val action = when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> Compositor.POINTER_DOWN
-            MotionEvent.ACTION_MOVE -> Compositor.POINTER_MOVE
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> Compositor.POINTER_UP
-            else -> return true
-        }
-        Compositor.pointer(action, event.x, event.y)
         return true
+    }
+
+    /**
+     * A mouse goes straight through: buttons arrive as button events (unhandled, Android turns a
+     * right click into Back), movement with or without a button held, and the wheel.
+     */
+    private fun onMouse(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_MOVE, MotionEvent.ACTION_MOVE ->
+                Compositor.pointer(Compositor.POINTER_MOVE, event.x, event.y)
+            MotionEvent.ACTION_BUTTON_PRESS -> {
+                val button = mouseButton(event.actionButton) ?: return false
+                if (button == Compositor.BUTTON_LEFT) view.finishComposition()
+                Compositor.pointer(Compositor.POINTER_DOWN, event.x, event.y, button)
+            }
+            MotionEvent.ACTION_BUTTON_RELEASE -> {
+                val button = mouseButton(event.actionButton) ?: return false
+                Compositor.pointer(Compositor.POINTER_UP, event.x, event.y, button)
+            }
+            MotionEvent.ACTION_SCROLL ->
+                Compositor.scroll(event.getAxisValue(MotionEvent.AXIS_HSCROLL), -event.getAxisValue(MotionEvent.AXIS_VSCROLL))
+            // Down and up repeat the button events for the primary button.
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_HOVER_ENTER,
+            MotionEvent.ACTION_HOVER_EXIT, MotionEvent.ACTION_CANCEL -> Unit
+            else -> return false
+        }
+        return true
+    }
+
+    private fun mouseButton(button: Int) = when (button) {
+        MotionEvent.BUTTON_PRIMARY -> Compositor.BUTTON_LEFT
+        MotionEvent.BUTTON_SECONDARY -> Compositor.BUTTON_RIGHT
+        MotionEvent.BUTTON_TERTIARY -> Compositor.BUTTON_MIDDLE
+        else -> null
+    }
+
+    private fun cancelPress() {
+        pressPending = false
+        view.removeCallbacks(rightClick)
     }
 
     /**

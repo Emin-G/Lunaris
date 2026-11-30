@@ -52,9 +52,9 @@ Java_studio_arite_lunaris_display_Compositor_nativeSetSurface(JNIEnv *env, jclas
 
 JNIEXPORT void JNICALL
 Java_studio_arite_lunaris_display_Compositor_nativePointer(JNIEnv *env, jclass cls, jint action,
-                                                           jfloat x, jfloat y)
+                                                           jfloat x, jfloat y, jint button)
 {
-    lunaris_compositor_pointer(action, x, y);
+    lunaris_compositor_pointer(action, x, y, (uint32_t)button);
 }
 
 JNIEXPORT void JNICALL
@@ -82,4 +82,10 @@ Java_studio_arite_lunaris_display_Compositor_nativeText(JNIEnv *env, jclass cls,
     lunaris_compositor_text(commit_text, preedit_text);
     free(commit_text);
     free(preedit_text);
+}
+
+JNIEXPORT void JNICALL
+Java_studio_arite_lunaris_display_Compositor_nativeScroll(JNIEnv *env, jclass cls, jfloat dx, jfloat dy)
+{
+    lunaris_compositor_scroll(dx, dy);
 }

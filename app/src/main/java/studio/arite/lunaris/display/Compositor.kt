@@ -17,6 +17,10 @@ object Compositor {
     const val POINTER_MOVE = 1
     const val POINTER_UP = 2
 
+    const val BUTTON_LEFT = 0x110
+    const val BUTTON_RIGHT = 0x111
+    const val BUTTON_MIDDLE = 0x112
+
     fun socket(context: Context): File = File(context.filesDir, "run/wayland-0")
 
     fun start(context: Context, width: Int, height: Int, dpi: Int): Boolean {
@@ -47,7 +51,10 @@ object Compositor {
         nativeSetSurface(null)
     }
 
-    fun pointer(action: Int, x: Float, y: Float) = nativePointer(action, x, y)
+    fun pointer(action: Int, x: Float, y: Float, button: Int = BUTTON_LEFT) = nativePointer(action, x, y, button)
+
+    /** Wheel motion in notches, positive right and down. */
+    fun scroll(dx: Float, dy: Float) = nativeScroll(dx, dy)
 
     fun key(evdevCode: Int, pressed: Boolean) = nativeKey(evdevCode, pressed)
 
@@ -77,10 +84,13 @@ object Compositor {
     private external fun nativeSetSurface(surface: Surface?)
 
     @JvmStatic
-    private external fun nativePointer(action: Int, x: Float, y: Float)
+    private external fun nativePointer(action: Int, x: Float, y: Float, button: Int)
 
     @JvmStatic
     private external fun nativeKey(code: Int, pressed: Boolean)
+
+    @JvmStatic
+    private external fun nativeScroll(dx: Float, dy: Float)
 
     @JvmStatic
     private external fun nativeText(commit: ByteArray, preedit: ByteArray)

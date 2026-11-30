@@ -76,7 +76,7 @@ struct event {
     char *text, *preedit;
 };
 
-enum { EV_WINDOW = 100, EV_KEY_DOWN, EV_KEY_UP, EV_TEXT };
+enum { EV_WINDOW = 100, EV_KEY_DOWN, EV_KEY_UP, EV_TEXT, EV_SCROLL };
 
 struct caret {
     int32_t x, y, w, h;
@@ -117,6 +117,7 @@ static struct {
     struct surface *focus, *grab;
     double px, py, move_dx, move_dy;
     bool pressed;
+    uint32_t button;
 
     struct surface *key_focus;
     uint32_t keys[MAX_KEYS];
@@ -749,7 +750,7 @@ static int toplevel_dispatch(const void *impl, void *target, uint32_t opcode, co
         wl_resource_destroy(r);
     } else if (!strcmp(msg->name, "set_title")) {
         LOG(INFO, "toplevel title: %s", args[0].s ? args[0].s : "");
-    } else if (!strcmp(msg->name, "move") && w && comp.pressed) {
+    } else if (!strcmp(msg->name, "move") && w && comp.pressed && comp.button == BTN_LEFT) {
         comp.moving = w;
         comp.move_dx = comp.px - w->x;
         comp.move_dy = comp.py - w->y;
@@ -954,12 +955,37 @@ static void pointer_motion(struct surface *s)
     }
 }
 
-static void pointer_button(struct surface *s, uint32_t state)
+static void pointer_button(struct surface *s, uint32_t button, uint32_t state)
 {
     uint32_t serial = wl_display_next_serial(comp.display), time = now_ms();
     struct wl_resource *r;
     for_each_pointer(r, wl_resource_get_client(s->resource)) {
-        wl_pointer_send_button(r, serial, time, BTN_LEFT, state);
+        wl_pointer_send_button(r, serial, time, button, state);
+        pointer_frame(r);
+    }
+}
+
+static void send_axis(struct wl_resource *r, uint32_t time, uint32_t axis, float steps)
+{
+    if (steps == 0) return;
+    int32_t notches = (int32_t)(steps + (steps > 0 ? 0.5f : -0.5f));
+    if (notches && wl_resource_get_version(r) >= WL_POINTER_AXIS_DISCRETE_SINCE_VERSION)
+        wl_pointer_send_axis_discrete(r, axis, notches);
+    wl_pointer_send_axis(r, time, axis, wl_fixed_from_double(steps * 15.0));
+}
+
+// dx and dy are in wheel notches, positive right and down.
+static void pointer_scroll(float dx, float dy)
+{
+    struct surface *s = comp.pressed ? comp.grab : comp.focus;
+    if (!s) return;
+    uint32_t time = now_ms();
+    struct wl_resource *r;
+    for_each_pointer(r, wl_resource_get_client(s->resource)) {
+        if (wl_resource_get_version(r) >= WL_POINTER_AXIS_SOURCE_SINCE_VERSION)
+            wl_pointer_send_axis_source(r, WL_POINTER_AXIS_SOURCE_WHEEL);
+        send_axis(r, time, WL_POINTER_AXIS_VERTICAL_SCROLL, dy);
+        send_axis(r, time, WL_POINTER_AXIS_HORIZONTAL_SCROLL, dx);
         pointer_frame(r);
     }
 }
@@ -1014,10 +1040,11 @@ static void handle_pointer(const struct event *ev)
     case LUNARIS_POINTER_DOWN:
         pointer_moved(ev->x, ev->y);
         comp.pressed = true;
+        comp.button = ev->key;
         comp.grab = comp.focus;
         if (comp.grab) {
             activate(root_window(comp.grab));
-            pointer_button(comp.grab, WL_POINTER_BUTTON_STATE_PRESSED);
+            pointer_button(comp.grab, comp.button, WL_POINTER_BUTTON_STATE_PRESSED);
             schedule_repaint();
         }
         break;
@@ -1026,7 +1053,7 @@ static void handle_pointer(const struct event *ev)
         break;
     case LUNARIS_POINTER_UP:
         pointer_moved(ev->x, ev->y);
-        if (comp.grab && !comp.moving) pointer_button(comp.grab, WL_POINTER_BUTTON_STATE_RELEASED);
+        if (comp.grab && !comp.moving) pointer_button(comp.grab, comp.button, WL_POINTER_BUTTON_STATE_RELEASED);
         if (comp.moving) report_text_input();
         comp.moving = NULL;
         comp.pressed = false;
@@ -1360,6 +1387,8 @@ static int handle_wake(int fd, uint32_t mask, void *data)
             schedule_repaint();
         } else if (events[i].type == EV_KEY_DOWN || events[i].type == EV_KEY_UP) {
             handle_key(events[i].key, events[i].type == EV_KEY_DOWN);
+        } else if (events[i].type == EV_SCROLL) {
+            pointer_scroll(events[i].x, events[i].y);
         } else if (events[i].type == EV_TEXT) {
             handle_text(events[i].text, events[i].preedit);
             free(events[i].text);
@@ -1453,9 +1482,9 @@ void lunaris_compositor_set_window(ANativeWindow *window)
     push_event((struct event){ .type = EV_WINDOW });
 }
 
-void lunaris_compositor_pointer(int action, float x, float y)
+void lunaris_compositor_pointer(int action, float x, float y, uint32_t button)
 {
-    push_event((struct event){ .type = action, .x = x, .y = y });
+    push_event((struct event){ .type = action, .x = x, .y = y, .key = button });
 }
 
 void lunaris_compositor_key(uint32_t code, bool pressed)
@@ -1472,4 +1501,9 @@ void lunaris_compositor_text(const char *commit, const char *preedit)
 {
     push_event((struct event){ .type = EV_TEXT, .text = commit && *commit ? strdup(commit) : NULL,
                                .preedit = preedit && *preedit ? strdup(preedit) : NULL });
+}
+
+void lunaris_compositor_scroll(float dx, float dy)
+{
+    push_event((struct event){ .type = EV_SCROLL, .x = dx, .y = dy });
 }

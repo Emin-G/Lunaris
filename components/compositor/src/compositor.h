@@ -14,7 +14,10 @@ enum {
 bool lunaris_compositor_start(const char *socket_path, int32_t width, int32_t height, int32_t dpi);
 // Takes ownership of a reference to window (may be NULL); returns once the old one is no longer used.
 void lunaris_compositor_set_window(ANativeWindow *window);
-void lunaris_compositor_pointer(int action, float x, float y);
+// button is a Linux evdev button code (BTN_LEFT, BTN_RIGHT); it is taken from LUNARIS_POINTER_DOWN.
+void lunaris_compositor_pointer(int action, float x, float y, uint32_t button);
+// Wheel motion in notches, positive right and down.
+void lunaris_compositor_scroll(float dx, float dy);
 // code is a Linux evdev key code (KEY_*).
 void lunaris_compositor_key(uint32_t code, bool pressed);
 
