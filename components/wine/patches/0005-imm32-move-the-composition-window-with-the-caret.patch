@@ -1,0 +1,60 @@
+Place the IME composition window at the target window caret when it has one, and repaint it when
+the composition position or font changes, so it does not cover the previous character.
+
+--- a/dlls/imm32/ime.c
++++ b/dlls/imm32/ime.c
+@@ -279,6 +279,14 @@
+         if (ctx->cfCompForm.dwStyle != CFS_DEFAULT)
+         {
+             POINT cpt = ctx->cfCompForm.ptCurrentPos;
++            GUITHREADINFO info = {.cbSize = sizeof(info)};
++
++            /* Edit controls don't update the form on every caret move, but text goes to the caret. */
++            if (GetGUIThreadInfo( 0, &info ) && info.hwndCaret && info.hwndCaret == ctx->hWnd)
++            {
++                cpt.x = info.rcCaret.left;
++                cpt.y = info.rcCaret.top;
++            }
+             ClientToScreen( ctx->hWnd, &cpt );
+             rect.left = cpt.x;
+             rect.top = cpt.y;
+@@ -346,8 +354,18 @@
+     ImmUnlockIMC( himc );
+ 
+     if (!EqualRect( &rect, &new_rect ))
+-        SetWindowPos( hwnd, HWND_TOPMOST, new_rect.left, new_rect.top, new_rect.right - new_rect.left,
+-                      new_rect.bottom - new_rect.top, SWP_NOACTIVATE );
++    {
++        RECT current;
++
++        /* What was just drawn goes out at the old position; draw again once moved. */
++        GetWindowRect( hwnd, &current );
++        if (!EqualRect( &current, &new_rect ))
++        {
++            SetWindowPos( hwnd, HWND_TOPMOST, new_rect.left, new_rect.top, new_rect.right - new_rect.left,
++                          new_rect.bottom - new_rect.top, SWP_NOACTIVATE );
++            InvalidateRect( hwnd, NULL, FALSE );
++        }
++    }
+ }
+ 
+ static void ime_ui_update_window( INPUTCONTEXT *ctx, HWND hwnd )
+@@ -434,6 +452,18 @@
+         return ImmSetOpenStatus( himc, lparam );
+     case IMN_WINE_SET_COMP_STRING:
+         return ime_set_comp_string( himc, lparam );
++    case IMN_SETCOMPOSITIONWINDOW:
++    case IMN_SETCOMPOSITIONFONT:
++    {
++        /* Follow the caret: the window is only placed when painted. */
++        INPUTCONTEXT *ctx;
++        if ((ctx = ImmLockIMC( himc )))
++        {
++            ime_ui_update_window( ctx, hwnd );
++            ImmUnlockIMC( himc );
++        }
++        return 0;
++    }
+     default:
+         return 0;
+     }

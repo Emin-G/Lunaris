@@ -1,0 +1,32 @@
+Attach popups whose owner is unmapped (the IME UI) to the foreground toplevel so they show.
+
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -450,6 +450,27 @@
+     owner_data = owner && owner != hwnd ? wayland_win_data_get(owner) : NULL;
+     owner_surface = owner_data ? owner_data->wayland_surface : NULL;
+ 
++    /* A popup owned by an unmapped window, such as the IME UI owned by the hidden default IME
++     * window, would be invisible: attach it to the foreground toplevel instead. */
++    if (owner_surface && owner_surface->role == WAYLAND_SURFACE_ROLE_NONE)
++    {
++        HWND foreground = NtUserGetForegroundWindow();
++        struct wayland_win_data *foreground_data;
++
++        if (foreground && foreground != hwnd && foreground != owner &&
++            (foreground_data = wayland_win_data_get(foreground)))
++        {
++            if (foreground_data->wayland_surface &&
++                foreground_data->wayland_surface->role == WAYLAND_SURFACE_ROLE_TOPLEVEL)
++            {
++                wayland_win_data_release(owner_data);
++                owner_data = foreground_data;
++                owner_surface = foreground_data->wayland_surface;
++            }
++            else wayland_win_data_release(foreground_data);
++        }
++    }
++
+     data->rects = *new_rects;
+     data->is_fullscreen = fullscreen;
+     data->resizeable = swp_flags & WINE_SWP_RESIZABLE;

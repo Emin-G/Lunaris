@@ -1,0 +1,19 @@
+Draw the IME composition window in the target window font when no composition font is set, never
+in the bitmap system font.
+
+--- a/dlls/imm32/ime.c
++++ b/dlls/imm32/ime.c
+@@ -177,6 +177,13 @@
+     HFONT font = NULL;
+     if (!(priv = ImmLockIMCC( ctx->hPrivate ))) return NULL;
+     if (priv->hfont) font = SelectObject( hdc, priv->hfont );
++    else
++    {
++        /* Without a composition font, match the target window: the bitmap system font would
++         * squeeze linked CJK glyphs to its own width. */
++        HFONT target = ctx->hWnd ? (HFONT)SendMessageW( ctx->hWnd, WM_GETFONT, 0, 0 ) : NULL;
++        font = SelectObject( hdc, target ? target : GetStockObject( DEFAULT_GUI_FONT ) );
++    }
+     ImmUnlockIMCC( ctx->hPrivate );
+     return font;
+ }
