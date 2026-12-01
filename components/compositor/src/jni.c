@@ -89,3 +89,11 @@ Java_studio_arite_lunaris_display_Compositor_nativeScroll(JNIEnv *env, jclass cl
 {
     lunaris_compositor_scroll(dx, dy);
 }
+
+JNIEXPORT void JNICALL
+Java_studio_arite_lunaris_display_Compositor_nativeShowPrefix(JNIEnv *env, jclass cls, jbyteArray prefix)
+{
+    char *path = prefix ? utf8(env, prefix) : NULL;
+    lunaris_compositor_show_prefix(path);
+    free(path);
+}

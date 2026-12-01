@@ -18,6 +18,8 @@ void lunaris_compositor_set_window(ANativeWindow *window);
 void lunaris_compositor_pointer(int action, float x, float y, uint32_t button);
 // Wheel motion in notches, positive right and down.
 void lunaris_compositor_scroll(float dx, float dy);
+// Shows only the windows of programs running in this Wine prefix (NULL or empty: every window).
+void lunaris_compositor_show_prefix(const char *prefix);
 // code is a Linux evdev key code (KEY_*).
 void lunaris_compositor_key(uint32_t code, bool pressed);
 

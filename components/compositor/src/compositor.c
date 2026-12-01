@@ -7,6 +7,7 @@
 
 #include <android/log.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <linux/input-event-codes.h>
 #include <linux/memfd.h>
 #include <pthread.h>
@@ -68,7 +69,15 @@ struct event {
     char *text, *preedit;
 };
 
-enum { EV_WINDOW = 100, EV_KEY_DOWN, EV_KEY_UP, EV_TEXT, EV_SCROLL };
+enum { EV_WINDOW = 100, EV_KEY_DOWN, EV_KEY_UP, EV_TEXT, EV_SCROLL, EV_SHOW };
+
+// Each program runs in its own Wine prefix; its windows are grouped by the prefix its client runs in.
+struct client_prefix {
+    struct wl_list link;
+    struct wl_client *client;
+    struct wl_listener destroy;
+    char path[PATH_MAX];
+};
 
 struct caret {
     int32_t x, y, w, h;
@@ -120,6 +129,9 @@ static struct {
     lunaris_text_input_callback text_input_callback;
     bool reported_enabled;
     struct caret reported_caret;
+
+    struct wl_list prefixes; // struct client_prefix
+    char shown[PATH_MAX];    // the Wine prefix whose windows are on screen; empty shows all
 
     pthread_mutex_t lock; // guards the window handoff and the queue
     pthread_cond_t window_done;
@@ -226,6 +238,49 @@ static void fire_frames(void)
     }
 }
 
+static void forget_prefix(struct wl_listener *listener, void *data)
+{
+    struct client_prefix *p = wl_container_of(listener, p, destroy);
+    wl_list_remove(&p->link);
+    free(p);
+}
+
+// WINEPREFIX from the client's environment, read once: Wine's processes are ours, so it is readable.
+static const char *client_prefix(struct wl_client *client)
+{
+    struct client_prefix *p;
+    wl_list_for_each(p, &comp.prefixes, link) {
+        if (p->client == client) return p->path;
+    }
+    p = calloc(1, sizeof *p);
+    if (!p) return "";
+    p->client = client;
+    pid_t pid;
+    wl_client_get_credentials(client, &pid, NULL, NULL);
+    char name[64], env[16384];
+    snprintf(name, sizeof name, "/proc/%d/environ", pid);
+    int fd = open(name, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd >= 0 ? read(fd, env, sizeof env - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n > 0) env[n] = 0;
+    for (ssize_t i = 0; n > 0 && i < n; i += (ssize_t)strlen(env + i) + 1) {
+        if (!strncmp(env + i, "WINEPREFIX=", 11)) {
+            snprintf(p->path, sizeof p->path, "%s", env + i + 11);
+            break;
+        }
+    }
+    p->destroy.notify = forget_prefix;
+    wl_client_add_destroy_listener(client, &p->destroy);
+    wl_list_insert(&comp.prefixes, &p->link);
+    LOG(INFO, "client %d runs in %s", pid, p->path[0] ? p->path : "(no prefix)");
+    return p->path;
+}
+
+static bool shown(const struct window *w)
+{
+    return !comp.shown[0] || (w->surface && !strcmp(client_prefix(wl_resource_get_client(w->surface->resource)), comp.shown));
+}
+
 static void repaint(void *data)
 {
     comp.repaint_scheduled = false;
@@ -233,7 +288,7 @@ static void repaint(void *data)
     if (renderer_begin(&width, &height)) {
         struct window *w;
         wl_list_for_each(w, &comp.windows, link) {
-            if (w->surface && w->placed) draw_surface(w->surface, w->x, w->y);
+            if (w->surface && w->placed && shown(w)) draw_surface(w->surface, w->x, w->y);
         }
         renderer_end();
     }
@@ -288,7 +343,8 @@ static void place(struct window *w)
     w->placed = true;
     LOG(INFO, "placed %dx%d (buffer %dx%d scale %d) at %d,%d", width, height, w->surface->tex.width,
         w->surface->tex.height, w->surface->scale, w->x, w->y);
-    activate(w);
+    // A program in the background doesn't take focus from the one on screen.
+    if (shown(w)) activate(w);
 }
 
 static struct window *root_window(struct surface *s)
@@ -935,7 +991,7 @@ static struct surface *hit_test(void)
 {
     struct window *w;
     wl_list_for_each_reverse(w, &comp.windows, link) {
-        if (!w->surface || !w->placed) continue;
+        if (!w->surface || !w->placed || !shown(w)) continue;
         struct surface *s = hit_tree(w->surface, w->x, w->y);
         if (s) return s;
     }
@@ -1315,6 +1371,25 @@ static void take_window(void)
     wl_resource_for_each(r, &comp.outputs) send_output(r);
 }
 
+static void show_prefix(const char *prefix)
+{
+    snprintf(comp.shown, sizeof comp.shown, "%s", prefix ? prefix : "");
+    LOG(INFO, "showing %s", comp.shown[0] ? comp.shown : "every program");
+    if (comp.focus) {
+        pointer_leave(comp.focus);
+        comp.focus = NULL;
+    }
+    struct window *top = NULL, *w;
+    wl_list_for_each_reverse(w, &comp.windows, link) {
+        if (w->placed && w->toplevel && shown(w)) {
+            top = w;
+            break;
+        }
+    }
+    activate(top);
+    schedule_repaint();
+}
+
 static int handle_wake(int fd, uint32_t mask, void *data)
 {
     uint64_t count;
@@ -1336,6 +1411,9 @@ static int handle_wake(int fd, uint32_t mask, void *data)
             handle_text(events[i].text, events[i].preedit);
             free(events[i].text);
             free(events[i].preedit);
+        } else if (events[i].type == EV_SHOW) {
+            show_prefix(events[i].text);
+            free(events[i].text);
         } else {
             handle_pointer(&events[i]);
         }
@@ -1379,6 +1457,7 @@ bool lunaris_compositor_start(const char *socket_path, int32_t width, int32_t he
     wl_list_init(&comp.pointers);
     wl_list_init(&comp.keyboards);
     wl_list_init(&comp.text_inputs);
+    wl_list_init(&comp.prefixes);
     comp.keymap_fd = create_keymap_fd();
     if (comp.keymap_fd < 0) LOG(ERROR, "cannot create keymap fd; keyboard input disabled");
     comp.width = width;
@@ -1463,4 +1542,9 @@ void lunaris_compositor_text(const char *commit, const char *preedit)
 void lunaris_compositor_scroll(float dx, float dy)
 {
     push_event((struct event){ .type = EV_SCROLL, .x = dx, .y = dy });
+}
+
+void lunaris_compositor_show_prefix(const char *prefix)
+{
+    push_event((struct event){ .type = EV_SHOW, .text = prefix ? strdup(prefix) : NULL });
 }

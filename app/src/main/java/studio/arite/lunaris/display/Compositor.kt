@@ -58,6 +58,9 @@ object Compositor {
 
     fun key(evdevCode: Int, pressed: Boolean) = nativeKey(evdevCode, pressed)
 
+    /** Puts the windows of programs running in [prefix] on screen and hides the rest; null shows all. */
+    fun showPrefix(prefix: File?) = nativeShowPrefix(prefix?.path?.toByteArray())
+
     /** Finished text, then the new composition (empty clears it), applied by Wine in one step. */
     fun text(commit: String, preedit: String) = nativeText(commit.toByteArray(), preedit.toByteArray())
 
@@ -94,4 +97,7 @@ object Compositor {
 
     @JvmStatic
     private external fun nativeText(commit: ByteArray, preedit: ByteArray)
+
+    @JvmStatic
+    private external fun nativeShowPrefix(prefix: ByteArray?)
 }
