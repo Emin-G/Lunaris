@@ -47,6 +47,9 @@ object WineRuntime {
             "WAYLAND_DISPLAY" to socket.path,
             "XDG_RUNTIME_DIR" to socket.parent!!,
             "XKB_CONFIG_ROOT" to paths.xkb.path,
+            "VK_DRIVER_FILES" to File(paths.libraries, "freedreno_icd.json").path,
+            // Turnip copies frames into shared memory until the compositor takes GPU buffers.
+            "MESA_VK_WSI_DEBUG" to "sw",
         )
     }
 
