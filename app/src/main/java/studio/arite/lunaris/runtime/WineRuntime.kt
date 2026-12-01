@@ -24,6 +24,7 @@ object WineRuntime {
         val server = File(home, "wine/bin/wineserver")
         val dlls = File(home, "wine/lib/wine")
         val prefix = File(home, "prefix")
+        val dxvk = File(home, "dxvk")
         val xkb = File(home, "xkb")
         val log = File(home, "logs/wine.log")
     }

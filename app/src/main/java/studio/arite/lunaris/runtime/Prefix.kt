@@ -5,10 +5,10 @@ import android.system.Os
 import java.io.File
 import java.util.Locale
 
-/** Brings the Wine prefix in line with Lunaris' settings: x86 emulation, fonts and display scale. */
+/** Brings the Wine prefix in line with Lunaris' settings: x86 emulation, DXVK, fonts and display scale. */
 internal object Prefix {
     /** Bump when what [registry] writes changes. */
-    private const val VERSION = 2
+    private const val VERSION = 3
 
     /** FEX's emulator DLL, which ARM64EC processes use for x86_64 code instead of Windows' xtajit64. */
     private const val X64_EMULATOR = "libarm64ecfex.dll"
@@ -56,22 +56,25 @@ internal object Prefix {
         val paths = WineRuntime.Paths(context)
         val scale = DisplayScale.get(context)
         val fonts = CjkFonts.find()
+        val dxvk = paths.dxvk.listFiles { f -> f.extension == "dll" }.orEmpty().sortedBy { it.name }
         val marker = File(paths.prefix, ".lunaris")
         val applied = marker.takeIf { it.isFile }?.readLines().orEmpty()
-        val state = listOf("$VERSION", "$scale", "${fonts?.file}", "${fonts?.families}")
+        val state = listOf("$VERSION", "$scale", "${fonts?.file}", "${fonts?.families}", "${dxvk.map { it.name }}")
         if (applied != state) {
             if (!File(paths.prefix, "system.reg").isFile) WineRuntime.run(context, paths.wine, listOf("wineboot", "--init"))
             fonts?.let { link(it.file, File(paths.prefix, "drive_c/windows/Fonts")) }
-            File(paths.prefix, "drive_c/$REG_FILE").writeBytes(registry(scale, fonts))
+            File(paths.prefix, "drive_c/$REG_FILE").writeBytes(registry(scale, fonts, dxvk.map { it.nameWithoutExtension }))
             WineRuntime.run(context, paths.wine, listOf("regedit", "/S", "C:\\$REG_FILE"))
             // Each session reads the system DPI once; programs still open close here.
             if (applied.getOrNull(1) != "$scale") WineRuntime.run(context, paths.server, listOf("-k"))
             marker.writeText(state.joinToString("\n"))
         }
-        // ARM64EC processes load the emulator from system32: Wine's own DLL directory is for its
-        // builtin DLLs only.
+        // The emulator and DXVK load from system32 as native DLLs: Wine's own DLL directory is for
+        // its builtin DLLs only. DXVK's are ARM64X, serving ARM64 and ARM64EC processes alike.
+        val system32 = File(paths.prefix, "drive_c/windows/system32")
         val emulator = File(paths.dlls, "aarch64-windows/$X64_EMULATOR")
-        if (emulator.isFile) link(emulator, File(paths.prefix, "drive_c/windows/system32"))
+        if (emulator.isFile) link(emulator, system32)
+        dxvk.forEach { link(it, system32) }
     }
 
     private fun link(file: File, dir: File) {
@@ -82,12 +85,14 @@ internal object Prefix {
         Os.symlink(file.path, link.path)
     }
 
-    private fun registry(scale: Int, fonts: CjkFonts?): ByteArray {
+    private fun registry(scale: Int, fonts: CjkFonts?, nativeDlls: List<String>): ByteArray {
         val dpi = 96 * scale / 100
         val text = buildString {
             append("Windows Registry Editor Version 5.00\n")
             key("HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Wow64\\amd64")
             append("@=\"$X64_EMULATOR\"\n")
+            key("HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides")
+            nativeDlls.forEach { string(it, "native,builtin") }
             key("HKEY_CURRENT_USER\\Control Panel\\Desktop")
             dword("LogPixels", dpi)
             key("HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Hardware Profiles\\Current\\Software\\Fonts")
