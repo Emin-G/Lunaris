@@ -27,6 +27,7 @@ object WineRuntime {
     private const val EARLY_EXIT_MS = 1500L
     private const val SETTLE_MS = 500L
     private const val POLL_MS = 1000L
+    private const val PROGRAM_DRIVE = 'd'
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "wine-launcher") }
 
     internal class Paths(context: Context) {
@@ -106,19 +107,18 @@ object WineRuntime {
     ) {
         val app = context.applicationContext
         val prefix = prefixOf(app, programId)
+        // Windows sees the program's folder as its own drive, and nothing else of the device.
+        val folder = exe.absoluteFile.parentFile!!
+        val path = "${PROGRAM_DRIVE.uppercaseChar()}:\\${exe.name}"
         // `start /max` passes SW_SHOWMAXIMIZED to the program, as a maximised shortcut does; /wait
         // keeps start.exe around for as long as the program runs.
-        val command = when {
-            !maximized -> listOf(exe.path)
-            exe.isAbsolute -> listOf("start", "/wait", "/max", "/unix", exe.path)
-            else -> listOf("start", "/wait", "/max", exe.path)
-        } + args
+        val command = (if (maximized) listOf("start", "/wait", "/max", path) else listOf(path)) + args
         worker.execute {
             try {
                 onStage(Stage.Preparing)
-                prepare(app, prefix, scale)
+                prepare(app, prefix, scale, mapOf(PROGRAM_DRIVE to folder))
                 onStage(Stage.Starting)
-                val process = start(app, Paths(app).wine, command, prefix, exe.parentFile)
+                val process = start(app, Paths(app).wine, command, prefix, folder)
                 // Wine gives up within moments when the program can't be loaded at all. A launcher
                 // that hands over to another process and exits leaves that one running instead.
                 if (process.waitFor(EARLY_EXIT_MS, TimeUnit.MILLISECONDS)) {
@@ -206,10 +206,12 @@ object WineRuntime {
             .start()
     }
 
-    private fun prepare(context: Context, prefix: File, scale: Int) {
+    /** [drives] replace every drive but C:; null leaves them as they are. */
+    private fun prepare(context: Context, prefix: File, scale: Int, drives: Map<Char, File>? = null) {
         installAssets(context, "xkb", Paths(context).xkb)
         AudioOutput.ensure(context)
         Prefix.ensure(context, prefix, scale)
+        drives?.let { Prefix.mapDrives(prefix, it) }
     }
 
     /**

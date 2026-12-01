@@ -1,0 +1,13 @@
+--- a/dlls/ntdll/unix/env.c	2026-12-02 00:33:58.690756636 +0900
++++ b/dlls/ntdll/unix/env.c	2026-12-02 00:33:58.696509486 +0900
+@@ -303,7 +303,9 @@
+         int res = strcmp( charset_names[pos].name, charset_name );
+         if (!res)
+         {
+-            if (charset_names[pos].cp != CP_UTF8)
++            /* Plain ASCII means no locale at all, as in an Android app: file names
++             * there are UTF-8, as the __ANDROID__ build above assumes. */
++            if (charset_names[pos].cp != CP_UTF8 && charset_names[pos].cp != 20127)
+             {
+                 char buffer[16];
+                 void *data;

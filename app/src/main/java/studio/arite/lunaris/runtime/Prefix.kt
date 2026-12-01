@@ -76,6 +76,26 @@ internal object Prefix {
         dxvk.forEach { link(it, system32) }
     }
 
+    /**
+     * Windows sees C: and [drives] (letter to folder) and nothing else, Wine's Z: for the whole
+     * device included.
+     */
+    fun mapDrives(prefix: File, drives: Map<Char, File>) {
+        val dosdevices = File(prefix, "dosdevices")
+        // "x:" is a drive's folder, "x::" its raw device.
+        dosdevices.listFiles().orEmpty().forEach { f ->
+            val letter = f.name.firstOrNull() ?: return@forEach
+            val drive = f.name == "$letter:" || f.name == "$letter::"
+            if (drive && letter != 'c' && letter !in drives) f.delete()
+        }
+        drives.forEach { (letter, dir) ->
+            val link = File(dosdevices, "$letter:")
+            if (runCatching { Os.readlink(link.path) }.getOrNull() == dir.path) return@forEach
+            link.delete()
+            Os.symlink(dir.path, link.path)
+        }
+    }
+
     private fun link(file: File, dir: File) {
         dir.mkdirs()
         val link = File(dir, file.name)
