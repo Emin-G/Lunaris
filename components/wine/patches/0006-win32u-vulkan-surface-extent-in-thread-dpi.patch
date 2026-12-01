@@ -1,0 +1,17 @@
+Report Vulkan surface extents in the caller's DPI, as GetClientRect does. A process that turns DPI
+aware after creating its window (DXVK d3d9 calls SetProcessDPIAware) otherwise gets a back buffer
+sized from GetClientRect and a swapchain sized for the window DPI, and DXVK presents a crop.
+
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -1608,7 +1608,9 @@
+ 
+ static BOOL get_surface_rect( HWND hwnd, RECT *rect, BOOL raw )
+ {
+-    UINT dpi = get_dpi_for_window( hwnd );
++    /* Match what GetClientRect gives the caller, which differs from the window DPI once a process
++     * becomes DPI aware after creating its window (DXVK d3d9 does). */
++    UINT dpi = raw ? get_dpi_for_window( hwnd ) : get_thread_dpi();
+ 
+     if (!get_present_rect( hwnd, rect, dpi ) && !get_client_rect( hwnd, rect, dpi )) return FALSE;
+     if (raw)
