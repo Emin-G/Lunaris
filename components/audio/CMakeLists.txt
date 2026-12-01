@@ -1,0 +1,6 @@
+add_library(lunaris_audio SHARED src/output.c src/jni.c)
+target_include_directories(lunaris_audio PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+set_target_properties(lunaris_audio PROPERTIES C_STANDARD 23 C_STANDARD_REQUIRED ON)
+target_compile_options(lunaris_audio PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(lunaris_audio PRIVATE aaudio log)
+target_link_options(lunaris_audio PRIVATE -Wl,--no-undefined)

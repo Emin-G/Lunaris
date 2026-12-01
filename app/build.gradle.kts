@@ -144,7 +144,7 @@ android {
 
     externalNativeBuild {
         cmake {
-            path = rootProject.file("components/compositor/CMakeLists.txt")
+            path = rootProject.file("components/CMakeLists.txt")
             version = "4.1.2"
         }
     }

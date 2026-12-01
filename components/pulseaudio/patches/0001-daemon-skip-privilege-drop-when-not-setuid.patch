@@ -1,0 +1,13 @@
+--- a/src/daemon/caps.c	2026-12-01 23:10:10.052270037 +0900
++++ b/src/daemon/caps.c	2026-12-01 23:10:10.066940027 +0900
+@@ -53,6 +53,10 @@
+     uid = getuid();
+     gid = getgid();
+ 
++    /* Nothing to drop unless started set-uid or set-gid; Android's app sandbox forbids even trying. */
++    if (uid == geteuid() && gid == getegid())
++        return;
++
+ #if defined(HAVE_SETRESUID)
+     pa_assert_se(setresuid(uid, uid, uid) >= 0);
+     pa_assert_se(setresgid(gid, gid, gid) >= 0);

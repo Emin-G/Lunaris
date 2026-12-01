@@ -7,6 +7,8 @@ import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.SnapshotStateMap
+import studio.arite.lunaris.BuildConfig
+import studio.arite.lunaris.audio.AudioOutput
 import studio.arite.lunaris.display.Compositor
 import java.io.File
 import java.io.IOException
@@ -34,6 +36,8 @@ object WineRuntime {
         val loader = File(native, "libld_linux_aarch64.so")
         val execHook = File(native, "liblunaris_exec_hook.so")
         val libraries = File(home, "spike/lib244")
+        /** Where glibc programs find their libraries, PulseAudio's client included. */
+        val libraryPath = listOf(libraries, File(home, "pulse/lib"), File(home, "pulse/lib/pulseaudio")).joinToString(":")
         val wine = File(home, "wine/bin/wine")
         val server = File(home, "wine/bin/wineserver")
         val dlls = File(home, "wine/lib/wine")
@@ -61,13 +65,14 @@ object WineRuntime {
             "HOME" to paths.home.path,
             "TMPDIR" to context.cacheDir.path,
             "LUNARIS_LD_SO" to paths.loader.path,
-            "LUNARIS_LD_LIBRARY_PATH" to paths.libraries.path,
+            "LUNARIS_LD_LIBRARY_PATH" to paths.libraryPath,
             "LUNARIS_EXEC_HOOK" to paths.execHook.path,
             "WINELOADER" to paths.wine.path,
             "WINESERVER" to paths.server.path,
             "WINEPREFIX" to prefix.path,
             "WINEDLLPATH" to paths.dlls.path,
-            "WINEDEBUG" to "-all",
+            // Debug builds take Wine debug channels from files/winedebug.
+            "WINEDEBUG" to (File(paths.home, "winedebug").takeIf { BuildConfig.DEBUG && it.isFile }?.readText()?.trim() ?: "-all"),
             // No Mono or Gecko: Wine would offer to download them.
             "WINEDLLOVERRIDES" to "mscoree,mshtml=",
             "WAYLAND_DISPLAY" to socket.path,
@@ -76,7 +81,7 @@ object WineRuntime {
             "VK_DRIVER_FILES" to File(paths.libraries, "freedreno_icd.json").path,
             // Turnip copies frames into shared memory until the compositor takes GPU buffers.
             "MESA_VK_WSI_DEBUG" to "sw",
-        )
+        ) + AudioOutput.environment(context)
     }
 
     /** Runs `wine args` in the shared prefix, in the background once it is set up. */
@@ -193,7 +198,7 @@ object WineRuntime {
         paths.log.parentFile?.mkdirs()
         if (paths.log.length() > LOG_LIMIT) paths.log.delete()
         Log.i(TAG, "starting ${program.name} $args in ${prefix.name}")
-        return ProcessBuilder(listOf(paths.loader.path, "--library-path", paths.libraries.path, program.path) + args)
+        return ProcessBuilder(listOf(paths.loader.path, "--library-path", paths.libraryPath, program.path) + args)
             .directory(directory?.takeIf { it.isDirectory } ?: paths.home)
             .redirectErrorStream(true)
             .redirectOutput(ProcessBuilder.Redirect.appendTo(paths.log))
@@ -203,6 +208,7 @@ object WineRuntime {
 
     private fun prepare(context: Context, prefix: File, scale: Int) {
         installAssets(context, "xkb", Paths(context).xkb)
+        AudioOutput.ensure(context)
         Prefix.ensure(context, prefix, scale)
     }
 
