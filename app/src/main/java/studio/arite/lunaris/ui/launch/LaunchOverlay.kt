@@ -54,7 +54,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import studio.arite.lunaris.R
 import studio.arite.lunaris.programs.Look
@@ -74,6 +77,8 @@ import kotlin.random.Random
 @Stable
 class LaunchRequest(val program: Program, val icon: Rect, val look: Look, val recipe: String?) {
     var stage by mutableStateOf(WineRuntime.Stage.Preparing)
+    /** The compositor has the program's first window ready to be seen. */
+    var windowReady by mutableStateOf(false)
 }
 
 private class Star(val x: Float, val length: Float, val size: Float, val alpha: Float, val period: Float, val phase: Float, val tint: Int)
@@ -96,6 +101,7 @@ private val stars: List<Star> = Random(2026_12_01).let { r ->
 }
 
 private val iconSize = 168.dp
+private const val WINDOW_WAIT_MS = 20_000L
 
 /**
  * The program's icon rises from its tile to the middle of a sky of falling stars in the program's
@@ -134,6 +140,8 @@ fun LaunchOverlay(request: LaunchRequest, onReveal: () -> Unit, onDone: () -> Un
         }
         if (target == 2) {
             delay(900)
+            // Hand over once the window is there, already at its final size, not to an empty screen.
+            withTimeoutOrNull(WINDOW_WAIT_MS) { snapshotFlow { request.windowReady }.first { it } }
             onReveal()
             launch { fade.animateTo(0f, tween(480)) }
             delay(520)

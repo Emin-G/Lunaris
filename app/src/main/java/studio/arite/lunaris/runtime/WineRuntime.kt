@@ -86,7 +86,7 @@ object WineRuntime {
         Compositor.showPrefix(prefix)
         worker.execute {
             try {
-                prepare(app, prefix)
+                prepare(app, prefix, DisplayScale.get(app))
                 start(app, Paths(app).wine, args, prefix)
             } catch (e: Exception) {
                 Log.e(TAG, "cannot start $args", e)
@@ -95,15 +95,25 @@ object WineRuntime {
     }
 
     /** Starts a home-screen program in its own prefix, from its folder, reporting how far it got. */
-    fun launch(context: Context, programId: String, exe: File, onStage: (Stage) -> Unit) {
+    fun launch(
+        context: Context, programId: String, exe: File, args: List<String>, scale: Int, maximized: Boolean,
+        onStage: (Stage) -> Unit,
+    ) {
         val app = context.applicationContext
         val prefix = prefixOf(app, programId)
+        // `start /max` passes SW_SHOWMAXIMIZED to the program, as a maximised shortcut does; /wait
+        // keeps start.exe around for as long as the program runs.
+        val command = when {
+            !maximized -> listOf(exe.path)
+            exe.isAbsolute -> listOf("start", "/wait", "/max", "/unix", exe.path)
+            else -> listOf("start", "/wait", "/max", exe.path)
+        } + args
         worker.execute {
             try {
                 onStage(Stage.Preparing)
-                prepare(app, prefix)
+                prepare(app, prefix, scale)
                 onStage(Stage.Starting)
-                val process = start(app, Paths(app).wine, listOf(exe.path), prefix, exe.parentFile)
+                val process = start(app, Paths(app).wine, command, prefix, exe.parentFile)
                 // Wine gives up within moments when the program can't be loaded at all. A launcher
                 // that hands over to another process and exits leaves that one running instead.
                 if (process.waitFor(EARLY_EXIT_MS, TimeUnit.MILLISECONDS)) {
@@ -191,9 +201,9 @@ object WineRuntime {
             .start()
     }
 
-    private fun prepare(context: Context, prefix: File) {
+    private fun prepare(context: Context, prefix: File, scale: Int) {
         installAssets(context, "xkb", Paths(context).xkb)
-        Prefix.ensure(context, prefix)
+        Prefix.ensure(context, prefix, scale)
     }
 
     /**

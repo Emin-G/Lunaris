@@ -34,7 +34,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode"
             android:launchMode="singleTask"
             android:theme="@style/Theme.Lunaris"
-            android:windowSoftInputMode="adjustNothing" />
+            android:windowSoftInputMode="adjustNothing|stateAlwaysHidden" />
         <service
             android:name=".runtime.RuntimeService"
             android:exported="false"

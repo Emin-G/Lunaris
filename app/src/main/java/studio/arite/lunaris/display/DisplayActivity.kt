@@ -38,6 +38,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import studio.arite.lunaris.BuildConfig
 import studio.arite.lunaris.R
 import studio.arite.lunaris.runtime.WineRuntime
+import studio.arite.lunaris.settings.LauncherSettings
 import studio.arite.lunaris.ui.theme.LunarisTheme
 import kotlin.math.abs
 
@@ -46,6 +47,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     /** The home-screen program on screen; null for programs started some other way. */
     private var program by mutableStateOf<String?>(null)
     private var quickOpen by mutableStateOf(false)
+    private var dismissing = false
     private var quitting by mutableStateOf(false)
     private lateinit var root: FrameLayout
     private var twoFingerStart = 0L
@@ -82,12 +84,17 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         val metrics = resources.displayMetrics
         Compositor.start(this, metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+        LauncherSettings.load(this)
 
         program = intent.getStringExtra(EXTRA_PROGRAM)
         view = DisplayView(this)
         view.holder.addCallback(this)
         view.setOnTouchListener { _, event ->
-            if (event.isFromSource(InputDevice.SOURCE_MOUSE)) onMouse(event) else onPointer(event)
+            when {
+                dismissQuickBar(event) -> true
+                event.isFromSource(InputDevice.SOURCE_MOUSE) -> onMouse(event)
+                else -> onPointer(event)
+            }
         }
         view.setOnGenericMotionListener { _, event -> event.isFromSource(InputDevice.SOURCE_MOUSE) && onMouse(event) }
         val quick = ComposeView(this).apply {
@@ -210,7 +217,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
                 pressPending = true
                 rightClicked = false
                 Compositor.pointer(Compositor.POINTER_MOVE, event.x, event.y)
-                view.postDelayed(rightClick, ViewConfiguration.getLongPressTimeout().toLong())
+                if (LauncherSettings.holdForRightClick) view.postDelayed(rightClick, ViewConfiguration.getLongPressTimeout().toLong())
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 singleTap = false
@@ -287,6 +294,17 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         else -> null
     }
 
+    // A touch anywhere else closes an open quick bar, and that whole touch stays away from the program.
+    private fun dismissQuickBar(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && quickOpen) {
+            quickOpen = false
+            dismissing = true
+        }
+        val swallow = dismissing
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) dismissing = false
+        return swallow
+    }
+
     private fun cancelPress() {
         pressPending = false
         view.removeCallbacks(rightClick)
@@ -299,6 +317,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
      * chose by hand.
      */
     private fun onTap(x: Int, y: Int) {
+        if (!LauncherSettings.autoKeyboard) return
         view.removeCallbacks(tapDecision)
         tapDecision = Runnable {
             val target = Rect(textInput.caret)

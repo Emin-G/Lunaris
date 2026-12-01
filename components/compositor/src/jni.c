@@ -7,7 +7,7 @@
 
 static JavaVM *vm;
 static jclass compositor_class;
-static jmethodID on_text_input;
+static jmethodID on_text_input, on_window_ready;
 
 static void text_input_changed(bool enabled, int32_t x, int32_t y, int32_t width, int32_t height)
 {
@@ -16,6 +16,18 @@ static void text_input_changed(bool enabled, int32_t x, int32_t y, int32_t width
         (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK)
         return;
     (*env)->CallStaticVoidMethod(env, compositor_class, on_text_input, (jboolean)enabled, x, y, width, height);
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+}
+
+static void window_ready(const char *prefix)
+{
+    JNIEnv *env;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK &&
+        (*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK)
+        return;
+    jstring path = (*env)->NewStringUTF(env, prefix);
+    (*env)->CallStaticVoidMethod(env, compositor_class, on_window_ready, path);
+    (*env)->DeleteLocalRef(env, path);
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
 }
 
@@ -30,6 +42,9 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *jvm, void *reserved)
     on_text_input = (*env)->GetStaticMethodID(env, cls, "onTextInput", "(ZIIII)V");
     if (!on_text_input) return JNI_ERR;
     lunaris_compositor_set_text_input_callback(text_input_changed);
+    on_window_ready = (*env)->GetStaticMethodID(env, cls, "onWindowReady", "(Ljava/lang/String;)V");
+    if (!on_window_ready) return JNI_ERR;
+    lunaris_compositor_set_window_ready_callback(window_ready);
     return JNI_VERSION_1_6;
 }
 
@@ -88,6 +103,15 @@ JNIEXPORT void JNICALL
 Java_studio_arite_lunaris_display_Compositor_nativeScroll(JNIEnv *env, jclass cls, jfloat dx, jfloat dy)
 {
     lunaris_compositor_scroll(dx, dy);
+}
+
+JNIEXPORT void JNICALL
+Java_studio_arite_lunaris_display_Compositor_nativeExpectWindow(JNIEnv *env, jclass cls, jbyteArray prefix,
+                                                                jboolean maximize)
+{
+    char *path = prefix ? utf8(env, prefix) : NULL;
+    lunaris_compositor_expect_window(path, maximize);
+    free(path);
 }
 
 JNIEXPORT void JNICALL

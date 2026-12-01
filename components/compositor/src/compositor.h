@@ -20,6 +20,12 @@ void lunaris_compositor_pointer(int action, float x, float y, uint32_t button);
 void lunaris_compositor_scroll(float dx, float dy);
 // Shows only the windows of programs running in this Wine prefix (NULL or empty: every window).
 void lunaris_compositor_show_prefix(const char *prefix);
+// A program is launching in this prefix (NULL cancels): its main window opens maximised if asked,
+// and the callback below reports when a first window is ready to be seen.
+void lunaris_compositor_expect_window(const char *prefix, bool maximize);
+// Called on the compositor thread with the prefix given to lunaris_compositor_expect_window.
+typedef void (*lunaris_window_ready_callback)(const char *prefix);
+void lunaris_compositor_set_window_ready_callback(lunaris_window_ready_callback callback);
 // code is a Linux evdev key code (KEY_*).
 void lunaris_compositor_key(uint32_t code, bool pressed);
 

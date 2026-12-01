@@ -52,6 +52,7 @@ import kotlinx.coroutines.delay
 import studio.arite.lunaris.R
 import studio.arite.lunaris.programs.Program
 import studio.arite.lunaris.programs.Programs
+import studio.arite.lunaris.settings.LauncherSettings
 import studio.arite.lunaris.ui.kit.ButtonStyle
 import studio.arite.lunaris.ui.kit.LunarisIcons
 import studio.arite.lunaris.ui.kit.PillButton
@@ -82,6 +83,9 @@ fun HomeScreen(
     /** The program whose icon just took its screen back. */
     glint: String? = null,
     onIconBounds: (String, Rect) -> Unit = { _, _ -> },
+    /** Asks to remove a program from elsewhere, such as its settings: shows the same confirmation. */
+    removeRequest: Program? = null,
+    onRemoveRequestSeen: () -> Unit = {},
     /** The home screen is behind a program: it eases back in when this turns false. */
     receded: Boolean = false,
     /** A window is open over the home screen. */
@@ -89,6 +93,12 @@ fun HomeScreen(
 ) {
     var menu by remember { mutableStateOf<MenuTarget?>(null) }
     var confirm by remember { mutableStateOf<Program?>(null) }
+    LaunchedEffect(removeRequest) {
+        if (removeRequest != null) {
+            confirm = removeRequest
+            onRemoveRequestSeen()
+        }
+    }
     var leaving by remember { mutableStateOf<String?>(null) }
     val focusBlur by animateFloatAsState(
         when {
@@ -127,7 +137,17 @@ fun HomeScreen(
                 }
                 .blur(focusBlur.dp),
         ) {
-            Clock(showMoon = true, modifier = Modifier.padding(start = 76.dp, top = 48.dp))
+            val clockShown by animateFloatAsState(if (LauncherSettings.clock) 1f else 0f, tween(450, easing = LunarisMotion.emphasized), label = "clock")
+            if (clockShown > 0f) {
+                Clock(
+                    LauncherSettings.clockStyle, LauncherSettings.hours24, LauncherSettings.moon,
+                    Modifier.padding(start = 76.dp, top = 48.dp).graphicsLayer {
+                        alpha = clockShown
+                        translationY = (1 - clockShown) * -12.dp.toPx()
+                    },
+                )
+            }
+            val gridTop = 150.dp + 114.dp * clockShown
 
             val programs = Programs.all
             if (programs.isEmpty()) {
@@ -143,7 +163,7 @@ fun HomeScreen(
                 val gap = 36.dp
                 val columns = ((screenWidth - 152.dp + gap) / (TileWidth + gap)).toInt().coerceIn(1, 8)
                 Column(
-                    Modifier.align(Alignment.TopCenter).padding(top = 264.dp).width(TileWidth * columns + gap * (columns - 1)),
+                    Modifier.align(Alignment.TopCenter).padding(top = gridTop).width(TileWidth * columns + gap * (columns - 1)),
                     verticalArrangement = Arrangement.spacedBy(30.dp),
                 ) {
                     programs.chunked(columns).forEach { row ->

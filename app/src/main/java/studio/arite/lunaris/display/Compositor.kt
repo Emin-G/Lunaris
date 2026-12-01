@@ -61,6 +61,22 @@ object Compositor {
     /** Puts the windows of programs running in [prefix] on screen and hides the rest; null shows all. */
     fun showPrefix(prefix: File?) = nativeShowPrefix(prefix?.path?.toByteArray())
 
+    /**
+     * A program is starting in [prefix] (null cancels): [windowReadyListener] hears once its first
+     * window can be seen, which with [maximize] means its main window already fills the screen.
+     */
+    fun expectWindow(prefix: File?, maximize: Boolean) = nativeExpectWindow(prefix?.path?.toByteArray(), maximize)
+
+    /** Called on the main thread with the prefix given to [expectWindow]. */
+    @Volatile
+    var windowReadyListener: ((File) -> Unit)? = null
+
+    @Keep
+    @JvmStatic
+    private fun onWindowReady(prefix: String) {
+        main.post { windowReadyListener?.invoke(File(prefix)) }
+    }
+
     /** Finished text, then the new composition (empty clears it), applied by Wine in one step. */
     fun text(commit: String, preedit: String) = nativeText(commit.toByteArray(), preedit.toByteArray())
 
@@ -100,4 +116,7 @@ object Compositor {
 
     @JvmStatic
     private external fun nativeShowPrefix(prefix: ByteArray?)
+
+    @JvmStatic
+    private external fun nativeExpectWindow(prefix: ByteArray?, maximize: Boolean)
 }

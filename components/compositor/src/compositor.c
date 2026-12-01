@@ -57,6 +57,9 @@ struct surface {
 struct window {
     struct surface *surface;
     struct wl_resource *xdg_surface, *toplevel;
+    int32_t min_w, min_h, max_w, max_h;
+    bool has_parent, maximized;
+    uint32_t hold_until, last_configure; // see hold_maximized
     struct wl_list link; // comp.windows, bottom to top
     int32_t x, y;
     bool configured, placed;
@@ -69,7 +72,7 @@ struct event {
     char *text, *preedit;
 };
 
-enum { EV_WINDOW = 100, EV_KEY_DOWN, EV_KEY_UP, EV_TEXT, EV_SCROLL, EV_SHOW };
+enum { EV_WINDOW = 100, EV_KEY_DOWN, EV_KEY_UP, EV_TEXT, EV_SCROLL, EV_SHOW, EV_EXPECT };
 
 // Each program runs in its own Wine prefix; its windows are grouped by the prefix its client runs in.
 struct client_prefix {
@@ -93,6 +96,9 @@ struct text_input {
 
 #define QUEUE_SIZE 256
 #define MAX_KEYS 32
+#define HOLD_MAXIMIZED_MS 5000
+#define RECONFIGURE_MS 300
+#define FIT_SLACK 48
 
 // Real modifier bits of the bundled keymap (xkbcommon fixes the first eight indices).
 #define MOD_SHIFT (1u << 0)
@@ -132,6 +138,9 @@ static struct {
 
     struct wl_list prefixes; // struct client_prefix
     char shown[PATH_MAX];    // the Wine prefix whose windows are on screen; empty shows all
+    char expect[PATH_MAX]; // a program launching in this prefix: report its first window
+    char maximize[PATH_MAX]; // and the next main window from this prefix opens maximised
+    lunaris_window_ready_callback ready_callback;
 
     pthread_mutex_t lock; // guards the window handoff and the queue
     pthread_cond_t window_done;
@@ -308,11 +317,11 @@ static void send_configure(struct window *w)
 {
     struct wl_array states;
     wl_array_init(&states);
-    if (w == comp.active) {
-        uint32_t *state = wl_array_add(&states, sizeof *state);
-        if (state) *state = XDG_TOPLEVEL_STATE_ACTIVATED;
-    }
-    xdg_toplevel_send_configure(w->toplevel, 0, 0, &states);
+    uint32_t *state;
+    if (w == comp.active && (state = wl_array_add(&states, sizeof *state))) *state = XDG_TOPLEVEL_STATE_ACTIVATED;
+    if (w->maximized && (state = wl_array_add(&states, sizeof *state))) *state = XDG_TOPLEVEL_STATE_MAXIMIZED;
+    if (w->maximized) xdg_toplevel_send_configure(w->toplevel, comp.width, comp.height, &states);
+    else xdg_toplevel_send_configure(w->toplevel, 0, 0, &states);
     wl_array_release(&states);
     xdg_surface_send_configure(w->xdg_surface, wl_display_next_serial(comp.display));
 }
@@ -331,20 +340,94 @@ static void activate(struct window *w)
     set_key_focus(w ? w->surface : NULL);
 }
 
+// Fills the screen, as if the window's maximise button were pressed; Wine follows the request.
+static void maximize(struct window *w, bool on)
+{
+    if (w->maximized == on) return;
+    LOG(INFO, "%s a window", on ? "maximising" : "restoring");
+    w->maximized = on;
+    if (on) {
+        w->x = w->y = 0;
+    } else {
+        // Centre the window again once it is back at its own size.
+        w->placed = false;
+    }
+    if (w->configured) send_configure(w);
+    schedule_repaint();
+}
+
+// Resizable top-level windows are main windows; dialogs and splashes have a fixed size or a parent.
+static bool main_window(const struct window *w)
+{
+    bool fixed = w->min_w > 0 && w->min_w == w->max_w && w->min_h == w->max_h;
+    return !w->has_parent && !fixed;
+}
+
+static bool expected(const struct window *w)
+{
+    return comp.expect[0] && !strcmp(client_prefix(wl_resource_get_client(w->surface->resource)), comp.expect);
+}
+
+// The program being launched has a window worth showing: tell Java, once.
+static void window_ready(void)
+{
+    char prefix[PATH_MAX];
+    snprintf(prefix, sizeof prefix, "%s", comp.expect);
+    comp.expect[0] = 0;
+    LOG(INFO, "window ready in %s", prefix);
+    if (comp.ready_callback) comp.ready_callback(prefix);
+}
+
+// A window held maximised while its program settles: programs often restore a saved size right
+// after creating their window, so ask again until it fits, and report it ready once it does.
+static void hold_maximized(struct window *w)
+{
+    uint32_t now = now_ms();
+    if ((int32_t)(now - w->hold_until) > 0) {
+        w->hold_until = 0;
+        if (expected(w)) window_ready();
+        return;
+    }
+    int32_t width, height;
+    surface_size(w->surface, &width, &height);
+    if (abs(width - comp.width) <= FIT_SLACK && abs(height - comp.height) <= FIT_SLACK) {
+        if (expected(w)) window_ready();
+    } else if (w->maximized && now - w->last_configure > RECONFIGURE_MS) {
+        w->last_configure = now;
+        send_configure(w);
+    }
+}
+
 static void place(struct window *w)
 {
+    // A dialog shown first (say, a startup error) leaves the maximise for the main window after it.
+    bool hold = comp.maximize[0] && main_window(w) &&
+                !strcmp(client_prefix(wl_resource_get_client(w->surface->resource)), comp.maximize);
+    if (hold) {
+        comp.maximize[0] = 0;
+        maximize(w, true);
+        w->hold_until = w->last_configure = now_ms();
+        w->hold_until += HOLD_MAXIMIZED_MS;
+    }
     int32_t width, height, count = 0;
     struct window *other;
     wl_list_for_each(other, &comp.windows, link) count += other->placed;
     surface_size(w->surface, &width, &height);
     int32_t offset = (count % 8) * 32;
-    w->x = clamp((comp.width - width) / 2 + offset, 0, comp.width > width ? comp.width - width : 0);
-    w->y = clamp((comp.height - height) / 2 + offset, 0, comp.height > height ? comp.height - height : 0);
+    if (w->maximized) {
+        w->x = w->y = 0;
+    } else {
+        w->x = clamp((comp.width - width) / 2 + offset, 0, comp.width > width ? comp.width - width : 0);
+        w->y = clamp((comp.height - height) / 2 + offset, 0, comp.height > height ? comp.height - height : 0);
+    }
     w->placed = true;
     LOG(INFO, "placed %dx%d (buffer %dx%d scale %d) at %d,%d", width, height, w->surface->tex.width,
         w->surface->tex.height, w->surface->scale, w->x, w->y);
     // A program in the background doesn't take focus from the one on screen.
     if (shown(w)) activate(w);
+    // Dialogs and windows meant to keep their size are ready as soon as they show.
+    if (hold) hold_maximized(w);
+    else if (expected(w)) window_ready();
 }
 
 static struct window *root_window(struct surface *s)
@@ -448,6 +531,8 @@ static void surface_commit(struct wl_client *client, struct wl_resource *r)
             send_configure(w);
         } else if (!w->placed && s->tex.id) {
             place(w);
+        } else if (w->hold_until) {
+            hold_maximized(w);
         }
     }
     schedule_repaint();
@@ -734,7 +819,23 @@ static int toplevel_dispatch(const void *impl, void *target, uint32_t opcode, co
         wl_resource_destroy(r);
     } else if (!strcmp(msg->name, "set_title")) {
         LOG(INFO, "toplevel title: %s", args[0].s ? args[0].s : "");
-    } else if (!strcmp(msg->name, "move") && w && comp.pressed && comp.button == BTN_LEFT) {
+    } else if (!w) {
+        return 0;
+    } else if (!strcmp(msg->name, "set_parent")) {
+        w->has_parent = args[0].o != NULL;
+    } else if (!strcmp(msg->name, "set_min_size")) {
+        w->min_w = args[0].i;
+        w->min_h = args[1].i;
+    } else if (!strcmp(msg->name, "set_max_size")) {
+        w->max_w = args[0].i;
+        w->max_h = args[1].i;
+    } else if (!strcmp(msg->name, "set_maximized")) {
+        maximize(w, true);
+    } else if (!strcmp(msg->name, "unset_maximized")) {
+        // The user restored it: stop holding it maximised.
+        w->hold_until = 0;
+        maximize(w, false);
+    } else if (!strcmp(msg->name, "move") && comp.pressed && comp.button == BTN_LEFT) {
         comp.moving = w;
         comp.move_dx = comp.px - w->x;
         comp.move_dy = comp.py - w->y;
@@ -1414,6 +1515,10 @@ static int handle_wake(int fd, uint32_t mask, void *data)
         } else if (events[i].type == EV_SHOW) {
             show_prefix(events[i].text);
             free(events[i].text);
+        } else if (events[i].type == EV_EXPECT) {
+            snprintf(comp.expect, sizeof comp.expect, "%s", events[i].text ? events[i].text : "");
+            snprintf(comp.maximize, sizeof comp.maximize, "%s", events[i].x && events[i].text ? events[i].text : "");
+            free(events[i].text);
         } else {
             handle_pointer(&events[i]);
         }
@@ -1542,6 +1647,16 @@ void lunaris_compositor_text(const char *commit, const char *preedit)
 void lunaris_compositor_scroll(float dx, float dy)
 {
     push_event((struct event){ .type = EV_SCROLL, .x = dx, .y = dy });
+}
+
+void lunaris_compositor_expect_window(const char *prefix, bool maximize)
+{
+    push_event((struct event){ .type = EV_EXPECT, .text = prefix ? strdup(prefix) : NULL, .x = maximize });
+}
+
+void lunaris_compositor_set_window_ready_callback(lunaris_window_ready_callback callback)
+{
+    comp.ready_callback = callback;
 }
 
 void lunaris_compositor_show_prefix(const char *prefix)

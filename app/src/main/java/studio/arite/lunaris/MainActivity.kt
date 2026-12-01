@@ -32,6 +32,7 @@ import studio.arite.lunaris.programs.Program
 import studio.arite.lunaris.programs.Programs
 import studio.arite.lunaris.programs.Recipes
 import studio.arite.lunaris.programs.SharedStorage
+import studio.arite.lunaris.runtime.DisplayScale
 import studio.arite.lunaris.runtime.WineRuntime
 import studio.arite.lunaris.ui.add.AddProgram
 import studio.arite.lunaris.ui.home.HomeScreen
@@ -40,11 +41,16 @@ import studio.arite.lunaris.ui.launch.LaunchRequest
 import studio.arite.lunaris.ui.launch.ReturnOverlay
 import studio.arite.lunaris.ui.theme.LunarisTheme
 import studio.arite.lunaris.ui.theme.Sky
+import studio.arite.lunaris.settings.LauncherSettings
+import studio.arite.lunaris.ui.settings.Settings
+import studio.arite.lunaris.ui.settings.SettingsTarget
 import java.io.File
 
 class MainActivity : ComponentActivity() {
     private var launch by mutableStateOf<LaunchRequest?>(null)
     private var adding by mutableStateOf(false)
+    private var settings by mutableStateOf<SettingsTarget?>(null)
+    private var removeRequest by mutableStateOf<Program?>(null)
     /** A program is on screen over the home screen. */
     private var away by mutableStateOf(false)
     /** Bumped on every resume, so screens can recheck what the user may have changed in Settings. */
@@ -74,15 +80,19 @@ class MainActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
         }
         Programs.load(this)
+        LauncherSettings.load(this)
+        Compositor.windowReadyListener = { prefix ->
+            launch?.takeIf { WineRuntime.prefixOf(this, it.program.id) == prefix }?.windowReady = true
+        }
         setContent {
             LunarisTheme {
                 Box(Modifier.fillMaxSize()) {
                     HomeScreen(
-                        sky = Sky.Midnight,
+                        sky = Sky.of(LauncherSettings.sky),
                         onLaunch = ::start,
                         onAdd = { adding = true },
-                        onSettings = {},
-                        onProgramSettings = {},
+                        onSettings = { settings = SettingsTarget.Launcher },
+                        onProgramSettings = { settings = SettingsTarget.ForProgram(it.id) },
                         onRemoved = { WineRuntime.forget(this@MainActivity, it.id) },
                         onQuit = { WineRuntime.stop(this@MainActivity, it.id) },
                         running = WineRuntime.running,
@@ -92,7 +102,9 @@ class MainActivity : ComponentActivity() {
                         // Only where icons rest: while a program is up, the home screen is shrunk away.
                         onIconBounds = { id, rect -> if (launch == null && !away && returning == null) icons[id] = rect },
                         receded = launch != null || away,
-                        covered = adding,
+                        covered = adding || settings != null,
+                        removeRequest = removeRequest,
+                        onRemoveRequestSeen = { removeRequest = null },
                     )
                     LaunchedEffect(glint) {
                         if (glint != null) {
@@ -100,6 +112,14 @@ class MainActivity : ComponentActivity() {
                             glint = null
                         }
                     }
+                    Settings(
+                        target = settings,
+                        onDismiss = { settings = null },
+                        onRemove = {
+                            settings = null
+                            removeRequest = it
+                        },
+                    )
                     AddProgram(
                         visible = adding,
                         resumes = resumes,
@@ -134,7 +154,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Lets the debug bridge start a program as if its icon were tapped.
+        // Lets the debug bridge open settings, or start a program as if its icon were tapped.
+        intent.getStringExtra("debug.settings")?.takeIf { BuildConfig.DEBUG }?.let {
+            settings = if (it == "launcher") SettingsTarget.Launcher else SettingsTarget.ForProgram(it)
+        }
         val id = intent.getStringExtra("debug.launch")
         if (BuildConfig.DEBUG && id != null) {
             window.decorView.postDelayed({
@@ -179,7 +202,10 @@ class MainActivity : ComponentActivity() {
         val recipe = Recipes.byId(this, program.recipe)
         val request = LaunchRequest(program, icon, recipe?.look ?: Look.Default, recipe?.short)
         launch = request
-        WineRuntime.launch(this, program.id, File(program.exe)) { stage ->
+        Compositor.expectWindow(WineRuntime.prefixOf(this, program.id), program.maximized)
+        val args = program.args.split(' ').filter { it.isNotBlank() }
+        val scale = program.scale ?: DisplayScale.get(this)
+        WineRuntime.launch(this, program.id, File(program.exe), args, scale, program.maximized) { stage ->
             runOnUiThread { request.stage = stage }
         }
     }

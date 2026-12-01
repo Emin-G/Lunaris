@@ -37,6 +37,12 @@ data class Program(
     val exe: String,
     val recipe: String?,
     val palette: Palette,
+    /** Extra command-line arguments, split on spaces. */
+    val args: String = "",
+    /** Display scale in percent for this program alone; null follows the launcher's. */
+    val scale: Int? = null,
+    /** Asks the program to open its first window maximised, like a shortcut set to run maximised. */
+    val maximized: Boolean = true,
 ) {
     val monogram: String
         get() = name.trim().let { if (it.isEmpty()) "?" else String(Character.toChars(it.codePointAt(0))).uppercase() }
@@ -65,6 +71,9 @@ object Programs {
                 exe = o.getString("exe"),
                 recipe = o.optString("recipe").ifEmpty { null },
                 palette = Palette(Color(o.getInt("light")), Color(o.getInt("dark"))),
+                args = o.optString("args"),
+                scale = if (o.has("scale")) o.getInt("scale") else null,
+                maximized = o.optBoolean("maximized", true),
             )
         }
     }
@@ -72,6 +81,13 @@ object Programs {
     fun add(program: Program) {
         arrived = program.id
         all += program
+        save()
+    }
+
+    fun update(program: Program) {
+        val i = all.indexOfFirst { it.id == program.id }
+        if (i < 0) return
+        all[i] = program
         save()
     }
 
@@ -90,6 +106,9 @@ object Programs {
                 p.recipe?.let { put("recipe", it) }
                 put("light", p.palette.light.toArgb())
                 put("dark", p.palette.dark.toArgb())
+                if (p.args.isNotEmpty()) put("args", p.args)
+                p.scale?.let { put("scale", it) }
+                put("maximized", p.maximized)
             })
         }
         file?.let { f ->

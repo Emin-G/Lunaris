@@ -52,9 +52,8 @@ internal object Prefix {
         Replacement("Microsoft JhengHei", "TC"),
     )
 
-    fun ensure(context: Context, prefix: File) {
+    fun ensure(context: Context, prefix: File, scale: Int) {
         val paths = WineRuntime.Paths(context)
-        val scale = DisplayScale.get(context)
         val fonts = CjkFonts.find()
         val dxvk = paths.dxvk.listFiles { f -> f.extension == "dll" }.orEmpty().sortedBy { it.name }
         val marker = File(prefix, ".lunaris")
