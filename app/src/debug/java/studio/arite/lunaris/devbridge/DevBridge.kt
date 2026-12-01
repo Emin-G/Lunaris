@@ -115,6 +115,7 @@ internal object DevBridge {
                 "POST" to "/ime" -> respond(out, 200, ime(req))
                 "POST" to "/wine" -> respond(out, 200, wine(req))
                 "GET" to "/probe" -> respond(out, 200, probe())
+                "POST" to "/click" -> respond(out, 200, click(req))
                 else -> respond(out, 404, "not found\n")
             }
         } catch (e: Exception) {
@@ -276,6 +277,17 @@ internal object DevBridge {
     }
 
     /** Feeds text to the focused Wine window as if an IME produced it. */
+    // A left click at display pixels, straight to the compositor as a mouse would send it.
+    private fun click(req: Request): String {
+        val x = req.query["x"]?.toFloatOrNull() ?: return "x and y are display pixels\n"
+        val y = req.query["y"]?.toFloatOrNull() ?: return "x and y are display pixels\n"
+        Compositor.pointer(Compositor.POINTER_MOVE, x, y)
+        Compositor.pointer(Compositor.POINTER_DOWN, x, y)
+        Thread.sleep(40)
+        Compositor.pointer(Compositor.POINTER_UP, x, y)
+        return "clicked $x,$y\n"
+    }
+
     private fun ime(req: Request): String {
         val text = req.body.readBytes().toString(Charsets.UTF_8)
         when (req.query["mode"]) {

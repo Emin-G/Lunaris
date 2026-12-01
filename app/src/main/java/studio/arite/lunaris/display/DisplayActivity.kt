@@ -41,6 +41,7 @@ import studio.arite.lunaris.runtime.WineRuntime
 import studio.arite.lunaris.settings.LauncherSettings
 import studio.arite.lunaris.ui.theme.LunarisTheme
 import kotlin.math.abs
+import kotlin.math.hypot
 
 class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var view: DisplayView
@@ -54,6 +55,9 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var consumedKey = 0
     private var singleTap = false
     private var tapX = 0f
+    private var lastTapX = 0f
+    private var lastTapY = 0f
+    private var lastTapTime = 0L
     private var tapY = 0f
     private var tapDecision = Runnable {}
     private var textInput = Compositor.TextInput(false, Rect())
@@ -68,6 +72,7 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         Compositor.pointer(Compositor.POINTER_UP, tapX, tapY, Compositor.BUTTON_RIGHT)
     }
     private val touchSlop by lazy { ViewConfiguration.get(this).scaledTouchSlop }
+    private val doubleTapSlop by lazy { ViewConfiguration.get(this).scaledDoubleTapSlop }
     private val caretReach by lazy { (CARET_REACH_DP * resources.displayMetrics.density).toInt() }
     private val keyboardMinHeight by lazy { (KEYBOARD_MIN_DP * resources.displayMetrics.density).toInt() }
     private val imm by lazy { getSystemService(InputMethodManager::class.java) }
@@ -242,12 +247,25 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
                 if (leftDown) Compositor.pointer(Compositor.POINTER_MOVE, event.x, event.y)
             }
             MotionEvent.ACTION_UP -> {
+                var x = event.x
+                var y = event.y
                 if (pressPending) {
                     cancelPress()
-                    Compositor.pointer(Compositor.POINTER_DOWN, event.x, event.y)
+                    // Windows only counts a double-click within a few pixels: a finger never lands
+                    // twice on the same one, and a near miss renames the file it meant to open.
+                    if (event.eventTime - lastTapTime < DOUBLE_CLICK_MS &&
+                        hypot(x - lastTapX, y - lastTapY) < doubleTapSlop
+                    ) {
+                        x = lastTapX
+                        y = lastTapY
+                    }
+                    lastTapX = x
+                    lastTapY = y
+                    lastTapTime = event.eventTime
+                    Compositor.pointer(Compositor.POINTER_DOWN, x, y)
                     leftDown = true
                 }
-                if (leftDown) Compositor.pointer(Compositor.POINTER_UP, event.x, event.y)
+                if (leftDown) Compositor.pointer(Compositor.POINTER_UP, x, y)
                 leftDown = false
                 if (singleTap && !rightClicked) onTap(event.x.toInt(), event.y.toInt())
             }
@@ -325,7 +343,11 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
                 Log.d(TAG, "tap $x,$y text=${textInput.enabled} caret=$target keyboards=${externalKeyboards()} shown=${keyboardShown()}")
             }
             if (!textInput.enabled || target.isEmpty) return@Runnable
-            if (target.width() < caretReach && target.height() < caretReach) target.inset(-caretReach, -caretReach)
+            // A caret is a sliver in a text field of unknown size: reach sideways along its line,
+            // but barely above or below it, where lists and other controls usually sit.
+            if (target.width() < caretReach && target.height() < caretReach) {
+                target.inset(-caretReach, -maxOf(target.height() / 2, caretReach / 4))
+            }
             showKeyboard(target.contains(x, y))
         }
         view.postDelayed(tapDecision, CARET_SETTLE_MS)
@@ -407,6 +429,8 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         private const val TAG = "LunarisDisplay"
         private const val CARET_SETTLE_MS = 250L
         private const val CARET_REACH_DP = 48
+        // Windows' default double-click time.
+        private const val DOUBLE_CLICK_MS = 500L
         private const val KEYBOARD_MIN_DP = 120
     }
 }

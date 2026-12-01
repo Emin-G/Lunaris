@@ -39,6 +39,7 @@ usage: $(basename "$0") <command>
   screenshot [local png]
   icon [local png] [size]
   install [apk]
+  click <x> <y>                     left click at display pixels
   start <activity class, e.g. .display.DisplayActivity> [key=value extras...]
   ime <preedit|commit> <UTF-8 text file>
   wine <program> [args...]
@@ -63,6 +64,7 @@ case "$cmd" in
     start) [[ $# -ge 1 ]] || usage; printf '%s\n' "$@" | call --data-binary @- "$base/start" ;;
     ime) [[ $# -eq 2 ]] || usage; call --data-binary "@$2" "$base/ime?mode=$1" ;;
     probe) call "$base/probe" ;;
+    click) [[ $# -eq 2 ]] || usage; call -X POST "$base/click?x=$1&y=$2" ;;
     wine) [[ $# -ge 1 ]] || usage; printf '%s\n' "$@" | call --data-binary @- "$base/wine" ;;
     install) call -T "${1:-$root/app/build/outputs/apk/debug/app-debug.apk}" "$base/install" ;;
     *) usage ;;
