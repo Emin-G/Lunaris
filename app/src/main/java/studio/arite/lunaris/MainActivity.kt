@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
                     )
                     LaunchedEffect(glint) {
                         if (glint != null) {
-                            delay(1500)
+                            delay(2200)
                             glint = null
                         }
                     }

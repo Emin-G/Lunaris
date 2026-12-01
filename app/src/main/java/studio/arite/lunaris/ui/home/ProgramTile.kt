@@ -149,7 +149,7 @@ fun ProgramTile(
         if (!glint) return@LaunchedEffect
         shine.snapTo(0f)
         delay(180)
-        shine.animateTo(1f, tween(1100, easing = FastOutSlowInEasing))
+        shine.animateTo(1f, tween(1700, easing = FastOutSlowInEasing))
     }
     val presence = remember { Animatable(if (arriving) 0f else 1f) }
     LaunchedEffect(arriving, leaving) {
