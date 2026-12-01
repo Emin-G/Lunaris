@@ -7,6 +7,9 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.GLES20
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -111,6 +114,7 @@ internal object DevBridge {
                 "POST" to "/start" -> respond(out, 200, startActivity(req))
                 "POST" to "/ime" -> respond(out, 200, ime(req))
                 "POST" to "/wine" -> respond(out, 200, wine(req))
+                "GET" to "/probe" -> respond(out, 200, probe())
                 else -> respond(out, 404, "not found\n")
             }
         } catch (e: Exception) {
@@ -263,6 +267,38 @@ internal object DevBridge {
         if (args.isEmpty()) return "no arguments\n"
         WineRuntime.launch(app, args)
         return "launching $args\n"
+    }
+
+    /** What the device's EGL and GLES drivers offer, for choosing how the compositor draws. */
+    private fun probe(): String = buildString {
+        val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        val version = IntArray(2)
+        if (!EGL14.eglInitialize(display, version, 0, version, 1)) return "eglInitialize failed\n"
+        append("EGL ${version[0]}.${version[1]} ${EGL14.eglQueryString(display, EGL14.EGL_VENDOR)}\n")
+        append("EGL extensions:\n")
+        EGL14.eglQueryString(display, EGL14.EGL_EXTENSIONS).split(' ').filter { it.isNotBlank() }.forEach {
+            append("  $it\n")
+        }
+        val configs = arrayOfNulls<EGLConfig>(1)
+        val count = IntArray(1)
+        val attribs = intArrayOf(EGL14.EGL_RENDERABLE_TYPE, 0x40 /* EGL_OPENGL_ES3_BIT */, EGL14.EGL_NONE)
+        if (EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) && count[0] > 0) {
+            val context = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
+            val surface = EGL14.eglCreatePbufferSurface(display, configs[0],
+                intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
+            if (EGL14.eglMakeCurrent(display, surface, surface, context)) {
+                append("GL ${GLES20.glGetString(GLES20.GL_VERSION)} | ${GLES20.glGetString(GLES20.GL_RENDERER)}\n")
+                append("GL extensions:\n")
+                GLES20.glGetString(GLES20.GL_EXTENSIONS).split(' ').filter { it.isNotBlank() }.forEach {
+                    append("  $it\n")
+                }
+                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            }
+            EGL14.eglDestroySurface(display, surface)
+            EGL14.eglDestroyContext(display, context)
+        }
+        EGL14.eglTerminate(display)
     }
 
     private fun icon(req: Request): ByteArray {

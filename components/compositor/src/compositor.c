@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Minimal Wayland compositor for Wine's winewayland.drv: wl_shm buffers are copied on commit and
-// composited on the CPU into an ANativeWindow; touch is forwarded as a pointer and keys go to the
-// active window with a bundled US keymap.
+// Minimal Wayland compositor for Wine's winewayland.drv: wl_shm buffers are uploaded as textures on
+// commit and composited with GLES into an ANativeWindow; touch is forwarded as a pointer and keys go
+// to the active window with a bundled US keymap.
 #include "compositor.h"
+#include "renderer.h"
 
 #include <android/log.h>
 #include <fcntl.h>
@@ -24,15 +25,6 @@
 #define TAG "LunarisCompositor"
 #define LOG(prio, ...) __android_log_print(ANDROID_LOG_##prio, TAG, __VA_ARGS__)
 
-// ANativeWindow RGBA_8888, read as a little-endian uint32: 0xAABBGGRR.
-#define BACKGROUND 0xff1a1416u
-
-struct image {
-    uint32_t *pixels;
-    int32_t width, height;
-    bool alpha;
-};
-
 struct viewport_state {
     bool has_source;
     double sx, sy, sw, sh;
@@ -50,7 +42,7 @@ struct surface {
     struct viewport_state pending_vp, vp;
     struct wl_resource *viewport;
     struct wl_list pending_frames, frames;
-    struct image image;
+    struct texture tex;
 
     struct surface *parent;
     struct wl_resource *subsurface;
@@ -129,12 +121,15 @@ static struct {
     bool reported_enabled;
     struct caret reported_caret;
 
-    pthread_mutex_t lock; // guards native and the queue
-    ANativeWindow *native;
+    pthread_mutex_t lock; // guards the window handoff and the queue
+    pthread_cond_t window_done;
+    ANativeWindow *native; // set from Java, not yet taken by the renderer
+    unsigned window_serial, window_applied;
     int wake_fd;
     struct event queue[QUEUE_SIZE];
     unsigned head, tail;
-} comp = { .lock = PTHREAD_MUTEX_INITIALIZER, .wake_fd = -1, .keymap_fd = -1 };
+} comp = { .lock = PTHREAD_MUTEX_INITIALIZER, .window_done = PTHREAD_COND_INITIALIZER, .wake_fd = -1,
+            .keymap_fd = -1 };
 
 static void set_key_focus(struct surface *s);
 static void report_text_input(void);
@@ -188,41 +183,23 @@ static void surface_size(const struct surface *s, int32_t *w, int32_t *h)
         *w = (int32_t)s->vp.sw;
         *h = (int32_t)s->vp.sh;
     } else {
-        *w = s->image.width / scale;
-        *h = s->image.height / scale;
+        *w = s->tex.width / scale;
+        *h = s->tex.height / scale;
     }
 }
 
 /* Rendering */
-
-struct target {
-    uint32_t *bits;
-    int32_t stride, width, height;
-};
-
-static inline uint32_t blend(uint32_t s, uint32_t d)
-{
-    uint32_t a = s >> 24;
-    if (a == 255) return s;
-    if (a == 0) return d;
-    uint32_t inv = 255 - a;
-    uint32_t rb = (((d & 0x00ff00ffu) * inv) >> 8) & 0x00ff00ffu;
-    uint32_t g = (((d & 0x0000ff00u) * inv) >> 8) & 0x0000ff00u;
-    return ((s & 0x00ffffffu) + rb + g) | 0xff000000u;
-}
 
 static inline int32_t clamp(int32_t v, int32_t lo, int32_t hi)
 {
     return v < lo ? lo : v > hi ? hi : v;
 }
 
-static void draw_surface(struct target *t, const struct surface *s, int32_t x, int32_t y)
+static void draw_surface(const struct surface *s, int32_t x, int32_t y)
 {
-    const struct image *img = &s->image;
-    if (!img->pixels) return;
-
+    if (!s->tex.id) return;
     int32_t scale = s->scale > 0 ? s->scale : 1, dw, dh;
-    double sx = 0, sy = 0, sw = img->width, sh = img->height;
+    float sx = 0, sy = 0, sw = s->tex.width, sh = s->tex.height;
     if (s->vp.has_source) {
         sx = s->vp.sx * scale;
         sy = s->vp.sy * scale;
@@ -230,32 +207,10 @@ static void draw_surface(struct target *t, const struct surface *s, int32_t x, i
         sh = s->vp.sh * scale;
     }
     surface_size(s, &dw, &dh);
-
-    int32_t x0 = x > 0 ? x : 0, y0 = y > 0 ? y : 0;
-    int32_t x1 = x + dw < t->width ? x + dw : t->width;
-    int32_t y1 = y + dh < t->height ? y + dh : t->height;
-    if (dw > 0 && dh > 0 && x0 < x1 && y0 < y1) {
-        double fx = sw / dw, fy = sh / dh;
-        int32_t first = (int32_t)sx + (x0 - x);
-        bool straight = fx == 1.0 && sx == (int32_t)sx && !img->alpha && first >= 0 &&
-                        first + (x1 - x0) <= img->width;
-        for (int32_t dy = y0; dy < y1; dy++) {
-            int32_t iy = clamp((int32_t)(sy + (dy - y + 0.5) * fy), 0, img->height - 1);
-            const uint32_t *src = img->pixels + (size_t)iy * img->width;
-            uint32_t *dst = t->bits + (size_t)dy * t->stride;
-            if (straight) {
-                memcpy(dst + x0, src + first, (size_t)(x1 - x0) * 4);
-                continue;
-            }
-            for (int32_t dx = x0; dx < x1; dx++) {
-                uint32_t p = src[clamp((int32_t)(sx + (dx - x + 0.5) * fx), 0, img->width - 1)];
-                dst[dx] = img->alpha ? blend(p, dst[dx]) : p;
-            }
-        }
-    }
+    renderer_draw(&s->tex, sx, sy, sw, sh, x, y, dw, dh);
 
     const struct surface *c;
-    wl_list_for_each(c, &s->children, child_link) draw_surface(t, c, x + c->x, y + c->y);
+    wl_list_for_each(c, &s->children, child_link) draw_surface(c, x + c->x, y + c->y);
 }
 
 static void fire_frames(void)
@@ -274,21 +229,14 @@ static void fire_frames(void)
 static void repaint(void *data)
 {
     comp.repaint_scheduled = false;
-    pthread_mutex_lock(&comp.lock);
-    ANativeWindow_Buffer buf;
-    if (comp.native && ANativeWindow_lock(comp.native, &buf, NULL) == 0) {
-        struct target t = { buf.bits, buf.stride, buf.width, buf.height };
-        for (int32_t y = 0; y < t.height; y++) {
-            uint32_t *row = t.bits + (size_t)y * t.stride;
-            for (int32_t x = 0; x < t.width; x++) row[x] = BACKGROUND;
-        }
+    int32_t width, height;
+    if (renderer_begin(&width, &height)) {
         struct window *w;
         wl_list_for_each(w, &comp.windows, link) {
-            if (w->surface && w->placed) draw_surface(&t, w->surface, w->x, w->y);
+            if (w->surface && w->placed) draw_surface(w->surface, w->x, w->y);
         }
-        ANativeWindow_unlockAndPost(comp.native);
+        renderer_end();
     }
-    pthread_mutex_unlock(&comp.lock);
     fire_frames();
 }
 
@@ -338,8 +286,8 @@ static void place(struct window *w)
     w->x = clamp((comp.width - width) / 2 + offset, 0, comp.width > width ? comp.width - width : 0);
     w->y = clamp((comp.height - height) / 2 + offset, 0, comp.height > height ? comp.height - height : 0);
     w->placed = true;
-    LOG(INFO, "placed %dx%d (buffer %dx%d scale %d) at %d,%d", width, height, w->surface->image.width,
-        w->surface->image.height, w->surface->scale, w->x, w->y);
+    LOG(INFO, "placed %dx%d (buffer %dx%d scale %d) at %d,%d", width, height, w->surface->tex.width,
+        w->surface->tex.height, w->surface->scale, w->x, w->y);
     activate(w);
 }
 
@@ -358,30 +306,11 @@ static void copy_buffer(struct surface *s, struct wl_resource *buffer)
         LOG(WARN, "ignoring non-shm buffer");
         return;
     }
-    int32_t w = wl_shm_buffer_get_width(shm), h = wl_shm_buffer_get_height(shm);
-    int32_t stride = wl_shm_buffer_get_stride(shm);
-    struct image *img = &s->image;
-    if (img->width != w || img->height != h || !img->pixels) {
-        free(img->pixels);
-        *img = (struct image){ .pixels = malloc((size_t)w * h * 4), .width = w, .height = h };
-        if (!img->pixels) {
-            *img = (struct image){ 0 };
-            return;
-        }
-    }
-    img->alpha = wl_shm_buffer_get_format(shm) == WL_SHM_FORMAT_ARGB8888;
-    uint32_t fill = img->alpha ? 0 : 0xff000000u;
-
+    // GL copies the pixels before returning, so the buffer can be released right after.
     wl_shm_buffer_begin_access(shm);
-    const uint8_t *data = wl_shm_buffer_get_data(shm);
-    for (int32_t y = 0; y < h; y++) {
-        const uint32_t *src = (const uint32_t *)(data + (size_t)y * stride);
-        uint32_t *dst = img->pixels + (size_t)y * w;
-        for (int32_t x = 0; x < w; x++) {
-            uint32_t p = src[x];
-            dst[x] = (p & 0xff00ff00u) | ((p >> 16) & 0xffu) | ((p & 0xffu) << 16) | fill;
-        }
-    }
+    renderer_upload(&s->tex, wl_shm_buffer_get_data(shm), wl_shm_buffer_get_width(shm),
+                    wl_shm_buffer_get_height(shm), wl_shm_buffer_get_stride(shm),
+                    wl_shm_buffer_get_format(shm) != WL_SHM_FORMAT_ARGB8888);
     wl_shm_buffer_end_access(shm);
 }
 
@@ -445,8 +374,7 @@ static void surface_commit(struct wl_client *client, struct wl_resource *r)
             wl_buffer_send_release(s->buffer);
             set_buffer(s, NULL);
         } else {
-            free(s->image.pixels);
-            s->image = (struct image){ 0 };
+            renderer_release(&s->tex);
         }
     }
     struct surface *c;
@@ -462,7 +390,7 @@ static void surface_commit(struct wl_client *client, struct wl_resource *r)
         if (!w->configured) {
             w->configured = true;
             send_configure(w);
-        } else if (!w->placed && s->image.pixels) {
+        } else if (!w->placed && s->tex.id) {
             place(w);
         }
     }
@@ -522,7 +450,7 @@ static void surface_free(struct wl_resource *r)
     set_buffer(s, NULL);
     destroy_frames(&s->pending_frames);
     destroy_frames(&s->frames);
-    free(s->image.pixels);
+    renderer_release(&s->tex);
     wl_list_remove(&s->link);
     free(s);
     schedule_repaint();
@@ -992,7 +920,7 @@ static void pointer_scroll(float dx, float dy)
 
 static struct surface *hit_tree(struct surface *s, int32_t x, int32_t y)
 {
-    if (!s->image.pixels) return NULL;
+    if (!s->tex.id) return NULL;
     struct surface *c;
     wl_list_for_each_reverse(c, &s->children, child_link) {
         struct surface *hit = hit_tree(c, x + c->x, y + c->y);
@@ -1359,12 +1287,27 @@ static void handle_text(const char *commit, const char *preedit)
 
 /* Main loop */
 
-static void resize_output(void)
+// Hands the window set from Java to the renderer and tells the waiting caller it's done.
+static void take_window(void)
 {
     pthread_mutex_lock(&comp.lock);
-    int32_t w = comp.native ? ANativeWindow_getWidth(comp.native) : 0;
-    int32_t h = comp.native ? ANativeWindow_getHeight(comp.native) : 0;
+    if (comp.window_applied == comp.window_serial) {
+        pthread_mutex_unlock(&comp.lock);
+        return;
+    }
+    ANativeWindow *window = comp.native;
+    unsigned serial = comp.window_serial;
+    comp.native = NULL;
     pthread_mutex_unlock(&comp.lock);
+
+    int32_t w = window ? ANativeWindow_getWidth(window) : 0, h = window ? ANativeWindow_getHeight(window) : 0;
+    renderer_set_window(window);
+
+    pthread_mutex_lock(&comp.lock);
+    comp.window_applied = serial;
+    pthread_cond_broadcast(&comp.window_done);
+    pthread_mutex_unlock(&comp.lock);
+
     if (w <= 0 || h <= 0 || (w == comp.width && h == comp.height)) return;
     comp.width = w;
     comp.height = h;
@@ -1383,7 +1326,7 @@ static int handle_wake(int fd, uint32_t mask, void *data)
     pthread_mutex_unlock(&comp.lock);
     for (unsigned i = 0; i < n; i++) {
         if (events[i].type == EV_WINDOW) {
-            resize_output();
+            take_window();
             schedule_repaint();
         } else if (events[i].type == EV_KEY_DOWN || events[i].type == EV_KEY_UP) {
             handle_key(events[i].key, events[i].type == EV_KEY_DOWN);
@@ -1421,6 +1364,7 @@ static void log_handler(const char *fmt, va_list ap)
 
 static void *run(void *arg)
 {
+    if (!renderer_init()) LOG(ERROR, "no GPU renderer; windows won't be drawn");
     wl_display_run(comp.display);
     return NULL;
 }
@@ -1477,9 +1421,22 @@ void lunaris_compositor_set_window(ANativeWindow *window)
     pthread_mutex_lock(&comp.lock);
     if (comp.native) ANativeWindow_release(comp.native);
     comp.native = window;
-    if (window) ANativeWindow_setBuffersGeometry(window, 0, 0, WINDOW_FORMAT_RGBA_8888);
+    unsigned serial = ++comp.window_serial;
     pthread_mutex_unlock(&comp.lock);
     push_event((struct event){ .type = EV_WINDOW });
+
+    // Android wants a destroyed surface out of use before surfaceDestroyed returns.
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 2;
+    pthread_mutex_lock(&comp.lock);
+    while ((int)(comp.window_applied - serial) < 0) {
+        if (pthread_cond_timedwait(&comp.window_done, &comp.lock, &deadline)) {
+            LOG(WARN, "compositor thread did not take the window in time");
+            break;
+        }
+    }
+    pthread_mutex_unlock(&comp.lock);
 }
 
 void lunaris_compositor_pointer(int action, float x, float y, uint32_t button)

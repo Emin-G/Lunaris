@@ -28,11 +28,12 @@ target_link_libraries(wayland-server PUBLIC ffi)
 add_library(lunaris_compositor SHARED
     src/compositor.c
     src/jni.c
+    src/renderer.c
     ${third_party}/wayland-protocols/text-input-unstable-v3-protocol.c
     ${third_party}/wayland-protocols/viewporter-protocol.c
     ${third_party}/wayland-protocols/xdg-shell-protocol.c)
 target_include_directories(lunaris_compositor PRIVATE ${third_party}/wayland-protocols)
 set_target_properties(lunaris_compositor PROPERTIES C_STANDARD 23 C_STANDARD_REQUIRED ON)
 target_compile_options(lunaris_compositor PRIVATE -Wall -Wextra -Wno-unused-parameter)
-target_link_libraries(lunaris_compositor PRIVATE wayland-server android log)
+target_link_libraries(lunaris_compositor PRIVATE wayland-server android log EGL GLESv3)
 target_link_options(lunaris_compositor PRIVATE -Wl,--exclude-libs,ALL -Wl,--no-undefined)
