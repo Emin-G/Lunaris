@@ -1,0 +1,46 @@
+--- a/dlls/winewayland.drv/window.c	2026-12-01 23:37:03.349532792 +0900
++++ b/dlls/winewayland.drv/window.c	2026-12-01 23:37:03.353293870 +0900
+@@ -428,6 +428,19 @@
+     return TRUE;
+ }
+ 
++/* Tells the compositor which window owns a dialog, so it keeps the dialog above its owner. */
++static void set_toplevel_parent(struct wayland_win_data *data, HWND owner)
++{
++    struct wayland_surface *surface = data->wayland_surface;
++    struct wayland_win_data *owner_data;
++
++    if (!surface || !surface->xdg_toplevel || !(owner_data = wayland_win_data_get(owner))) return;
++    if (owner_data->wayland_surface && owner_data->wayland_surface->xdg_toplevel &&
++        owner_data->wayland_surface != surface)
++        xdg_toplevel_set_parent(surface->xdg_toplevel, owner_data->wayland_surface->xdg_toplevel);
++    wayland_win_data_release(owner_data);
++}
++
+ /***********************************************************************
+  *           WAYLAND_WindowPosChanged
+  */
+@@ -435,6 +448,7 @@
+                               const struct window_rects *new_rects, struct window_surface *surface)
+ {
+     HWND owner = NtUserGetAncestor(hwnd, GA_ROOT);
++    HWND dialog_owner = NULL;
+     struct wayland_surface *owner_surface;
+     struct wayland_win_data *data, *owner_data;
+     BOOL managed, fullscreen = swp_flags & WINE_SWP_FULLSCREEN;
+@@ -445,6 +459,7 @@
+      * may need to query win_data information about other HWNDs and thus
+      * acquire the lock itself internally. */
+     if (!(managed = is_window_managed(hwnd, swp_flags, fullscreen)) && surface) owner = owner_hint;
++    else if (managed) dialog_owner = NtUserGetWindowRelative(hwnd, GW_OWNER);
+ 
+     if (!(data = wayland_win_data_get(hwnd))) return;
+     owner_data = owner && owner != hwnd ? wayland_win_data_get(owner) : NULL;
+@@ -487,6 +502,7 @@
+     else if (wayland_win_data_create_wayland_surface(data, owner_surface))
+     {
+         wayland_win_data_update_wayland_state(data);
++        if (dialog_owner && dialog_owner != hwnd) set_toplevel_parent(data, dialog_owner);
+     }
+ 
+     if (owner_data) wayland_win_data_release(owner_data);

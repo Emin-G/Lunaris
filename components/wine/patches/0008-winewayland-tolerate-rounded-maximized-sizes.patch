@@ -1,0 +1,28 @@
+--- a/dlls/winewayland.drv/wayland_surface.c	2026-12-02 00:26:59.529786070 +0900
++++ b/dlls/winewayland.drv/wayland_surface.c	2026-12-02 00:26:59.538267577 +0900
+@@ -632,6 +632,9 @@
+     surface->content_height = win_height;
+ }
+ 
++/* Pixels a maximized window may fall short of its configured size. */
++#define MAXIMIZED_SLACK 4
++
+ /**********************************************************************
+  *          wayland_surface_config_is_compatible
+  *
+@@ -657,10 +660,12 @@
+ 
+     /* The maximized state requires the configured size. During surface
+      * reconfiguration we can use surface geometry to provide smaller areas
+-     * from larger sizes, so only smaller sizes are incompatible. */
++     * from larger sizes, so only smaller sizes are incompatible. A few pixels
++     * short is still compatible: scaling a DPI-unaware window rounds its size,
++     * and refusing it would stop the window from ever being shown again. */
+     if ((conf->state & WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED) &&
+-        (rect.right - rect.left < conf->rect.right - conf->rect.left ||
+-         rect.bottom - rect.top < conf->rect.bottom - conf->rect.top))
++        (rect.right - rect.left < conf->rect.right - conf->rect.left - MAXIMIZED_SLACK ||
++         rect.bottom - rect.top < conf->rect.bottom - conf->rect.top - MAXIMIZED_SLACK))
+     {
+         return FALSE;
+     }

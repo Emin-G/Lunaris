@@ -58,7 +58,8 @@ struct window {
     struct surface *surface;
     struct wl_resource *xdg_surface, *toplevel;
     int32_t min_w, min_h, max_w, max_h;
-    bool has_parent, maximized;
+    struct window *parent; // the window a dialog belongs to
+    bool maximized;
     uint32_t hold_until, last_configure; // see hold_maximized
     struct wl_list link; // comp.windows, bottom to top
     int32_t x, y;
@@ -326,12 +327,41 @@ static void send_configure(struct window *w)
     xdg_surface_send_configure(w->xdg_surface, wl_display_next_serial(comp.display));
 }
 
+// Dialogs left behind by a window that goes away no longer belong to it.
+static void orphan(struct window *gone)
+{
+    struct window *w;
+    wl_list_for_each(w, &comp.windows, link) if (w->parent == gone) w->parent = NULL;
+}
+
+static bool belongs_to(const struct window *w, const struct window *owner)
+{
+    int depth = 0;
+    for (const struct window *p = w->parent; p && depth < 16; p = p->parent, depth++)
+        if (p == owner) return true;
+    return false;
+}
+
+// Brings w to the top with the windows it owns, its dialogs say, kept above it, as on Windows.
+// Focus stays with w: Wine itself sends input on to a dialog that blocks its owner.
+static void bring_to_top(struct window *w)
+{
+    struct wl_list dialogs;
+    struct window *o, *tmp;
+    wl_list_init(&dialogs);
+    list_unlink(&w->link);
+    wl_list_insert(comp.windows.prev, &w->link);
+    wl_list_for_each_safe(o, tmp, &comp.windows, link) {
+        if (o == w || !belongs_to(o, w)) continue;
+        wl_list_remove(&o->link);
+        wl_list_insert(dialogs.prev, &o->link);
+    }
+    wl_list_insert_list(comp.windows.prev, &dialogs);
+}
+
 static void activate(struct window *w)
 {
-    if (w) {
-        list_unlink(&w->link);
-        wl_list_insert(comp.windows.prev, &w->link);
-    }
+    if (w) bring_to_top(w);
     if (w == comp.active) return;
     struct window *old = comp.active;
     comp.active = w;
@@ -360,7 +390,7 @@ static void maximize(struct window *w, bool on)
 static bool main_window(const struct window *w)
 {
     bool fixed = w->min_w > 0 && w->min_w == w->max_w && w->min_h == w->max_h;
-    return !w->has_parent && !fixed;
+    return !w->parent && !fixed;
 }
 
 static bool expected(const struct window *w)
@@ -822,7 +852,8 @@ static int toplevel_dispatch(const void *impl, void *target, uint32_t opcode, co
     } else if (!w) {
         return 0;
     } else if (!strcmp(msg->name, "set_parent")) {
-        w->has_parent = args[0].o != NULL;
+        struct window *parent = args[0].o ? wl_resource_get_user_data((struct wl_resource *)args[0].o) : NULL;
+        w->parent = parent != w ? parent : NULL;
     } else if (!strcmp(msg->name, "set_min_size")) {
         w->min_w = args[0].i;
         w->min_h = args[1].i;
@@ -848,6 +879,8 @@ static void toplevel_free(struct wl_resource *r)
     struct window *w = wl_resource_get_user_data(r);
     if (!w) return;
     w->toplevel = NULL;
+    w->parent = NULL;
+    orphan(w);
     w->configured = w->placed = false;
     list_unlink(&w->link);
     if (comp.moving == w) comp.moving = NULL;
@@ -902,6 +935,7 @@ static const struct xdg_surface_interface xdg_surface_impl = {
 static void xdg_surface_free(struct wl_resource *r)
 {
     struct window *w = wl_resource_get_user_data(r);
+    orphan(w);
     if (w->toplevel) wl_resource_set_user_data(w->toplevel, NULL);
     if (w->surface) w->surface->window = NULL;
     list_unlink(&w->link);
