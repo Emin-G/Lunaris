@@ -1,0 +1,9 @@
+{
+  "$schema": "recipe.schema.json",
+  "id": "mmd",
+  "title": "MikuMikuDance",
+  "short": "MMD",
+  "match": { "exe": ["MikuMikuDance.exe"] },
+  "palette": { "light": "#5FD3C4", "dark": "#16627A" },
+  "launch": { "deep": "#073A45", "glow": "#E3FFFA", "streaks": ["#15AABF", "#20C997", "#66D9E8"] }
+}

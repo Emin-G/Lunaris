@@ -52,26 +52,26 @@ internal object Prefix {
         Replacement("Microsoft JhengHei", "TC"),
     )
 
-    fun ensure(context: Context) {
+    fun ensure(context: Context, prefix: File) {
         val paths = WineRuntime.Paths(context)
         val scale = DisplayScale.get(context)
         val fonts = CjkFonts.find()
         val dxvk = paths.dxvk.listFiles { f -> f.extension == "dll" }.orEmpty().sortedBy { it.name }
-        val marker = File(paths.prefix, ".lunaris")
+        val marker = File(prefix, ".lunaris")
         val applied = marker.takeIf { it.isFile }?.readLines().orEmpty()
         val state = listOf("$VERSION", "$scale", "${fonts?.file}", "${fonts?.families}", "${dxvk.map { it.name }}")
         if (applied != state) {
-            if (!File(paths.prefix, "system.reg").isFile) WineRuntime.run(context, paths.wine, listOf("wineboot", "--init"))
-            fonts?.let { link(it.file, File(paths.prefix, "drive_c/windows/Fonts")) }
-            File(paths.prefix, "drive_c/$REG_FILE").writeBytes(registry(scale, fonts, dxvk.map { it.nameWithoutExtension }))
-            WineRuntime.run(context, paths.wine, listOf("regedit", "/S", "C:\\$REG_FILE"))
+            if (!File(prefix, "system.reg").isFile) WineRuntime.run(context, paths.wine, listOf("wineboot", "--init"), prefix)
+            fonts?.let { link(it.file, File(prefix, "drive_c/windows/Fonts")) }
+            File(prefix, "drive_c/$REG_FILE").writeBytes(registry(scale, fonts, dxvk.map { it.nameWithoutExtension }))
+            WineRuntime.run(context, paths.wine, listOf("regedit", "/S", "C:\\$REG_FILE"), prefix)
             // Each session reads the system DPI once; programs still open close here.
-            if (applied.getOrNull(1) != "$scale") WineRuntime.run(context, paths.server, listOf("-k"))
+            if (applied.getOrNull(1) != "$scale") WineRuntime.run(context, paths.server, listOf("-k"), prefix)
             marker.writeText(state.joinToString("\n"))
         }
         // The emulator and DXVK load from system32 as native DLLs: Wine's own DLL directory is for
         // its builtin DLLs only. DXVK's are ARM64X, serving ARM64 and ARM64EC processes alike.
-        val system32 = File(paths.prefix, "drive_c/windows/system32")
+        val system32 = File(prefix, "drive_c/windows/system32")
         val emulator = File(paths.dlls, "aarch64-windows/$X64_EMULATOR")
         if (emulator.isFile) link(emulator, system32)
         dxvk.forEach { link(it, system32) }

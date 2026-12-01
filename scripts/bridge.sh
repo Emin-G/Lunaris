@@ -39,7 +39,7 @@ usage: $(basename "$0") <command>
   screenshot [local png]
   icon [local png] [size]
   install [apk]
-  start <activity class, e.g. .display.DisplayActivity>
+  start <activity class, e.g. .display.DisplayActivity> [key=value extras...]
   ime <preedit|commit> <UTF-8 text file>
   wine <program> [args...]
   probe
@@ -60,7 +60,7 @@ case "$cmd" in
     ls) call "$base/file?path=$(urlencode "${1:-.}")" ;;
     screenshot) call -o "${1:-screenshot.png}" "$base/screenshot" && echo "${1:-screenshot.png}" ;;
     icon) call -o "${1:-icon.png}" "$base/icon?size=${2:-192}" && echo "${1:-icon.png}" ;;
-    start) [[ $# -eq 1 ]] || usage; call --data-binary "$1" "$base/start" ;;
+    start) [[ $# -ge 1 ]] || usage; printf '%s\n' "$@" | call --data-binary @- "$base/start" ;;
     ime) [[ $# -eq 2 ]] || usage; call --data-binary "@$2" "$base/ime?mode=$1" ;;
     probe) call "$base/probe" ;;
     wine) [[ $# -ge 1 ]] || usage; printf '%s\n' "$@" | call --data-binary @- "$base/wine" ;;

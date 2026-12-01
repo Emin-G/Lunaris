@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Emin-G/Lunaris/recipe.schema.json",
+  "title": "Lunaris recipe",
+  "type": "object",
+  "required": ["id", "title", "short", "match"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "id": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+    "title": { "type": "string", "description": "Default name on the home screen." },
+    "short": { "type": "string", "description": "Short name shown as \"<short> recipe\"." },
+    "match": {
+      "type": "object",
+      "required": ["exe"],
+      "additionalProperties": false,
+      "properties": {
+        "exe": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "File names, compared without case." }
+      }
+    },
+    "palette": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "light": { "$ref": "#/$defs/color" }, "dark": { "$ref": "#/$defs/color" } }
+    },
+    "launch": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deep": { "$ref": "#/$defs/color" },
+        "glow": { "$ref": "#/$defs/color" },
+        "streaks": { "type": "array", "items": { "$ref": "#/$defs/color" }, "minItems": 3, "maxItems": 3 }
+      }
+    }
+  },
+  "$defs": {
+    "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+  }
+}

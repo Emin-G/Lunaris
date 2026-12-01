@@ -71,11 +71,34 @@ fun HomeScreen(
     onAdd: () -> Unit,
     onSettings: () -> Unit,
     onProgramSettings: (Program) -> Unit,
+    onRemoved: (Program) -> Unit,
+    onQuit: (Program) -> Unit,
+    /** Ids of programs whose Wine is running. */
+    running: Map<String, Boolean> = emptyMap(),
+    /** The program whose launch is playing over the home screen, if any. */
+    launching: String? = null,
+    /** The program whose screen is shrinking back into its icon, if any. */
+    returning: String? = null,
+    /** The program whose icon just took its screen back. */
+    glint: String? = null,
+    onIconBounds: (String, Rect) -> Unit = { _, _ -> },
+    /** The home screen is behind a program: it eases back in when this turns false. */
+    receded: Boolean = false,
+    /** A window is open over the home screen. */
+    covered: Boolean = false,
 ) {
     var menu by remember { mutableStateOf<MenuTarget?>(null) }
     var confirm by remember { mutableStateOf<Program?>(null) }
     var leaving by remember { mutableStateOf<String?>(null) }
-    val focusBlur by animateFloatAsState(if (confirm != null) 8f else 0f, tween(400), label = "focusBlur")
+    val focusBlur by animateFloatAsState(
+        when {
+            receded -> 10f
+            confirm != null || covered -> 8f
+            else -> 0f
+        },
+        tween(650), label = "focusBlur",
+    )
+    val recede by animateFloatAsState(if (receded) 1f else 0f, tween(650, easing = LunarisMotion.emphasized), label = "recede")
     LaunchedEffect(Programs.arrived) {
         if (Programs.arrived != null) {
             delay(1000)
@@ -93,7 +116,17 @@ fun HomeScreen(
             Modifier.align(Alignment.TopEnd).padding(top = 52.dp, end = 64.dp).size(44.dp).graphicsLayer { alpha = 0.9f },
         )
 
-        Box(Modifier.fillMaxSize().blur(focusBlur.dp)) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val s = 1f - 0.06f * recede
+                    scaleX = s
+                    scaleY = s
+                    alpha = 1f - 0.55f * recede
+                }
+                .blur(focusBlur.dp),
+        ) {
             Clock(showMoon = true, modifier = Modifier.padding(start = 76.dp, top = 48.dp))
 
             val programs = Programs.all
@@ -117,6 +150,7 @@ fun HomeScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
                             row.forEach { program ->
                                 val mode = when {
+                                    launching == program.id || returning == program.id -> TileMode.Hidden
                                     menu == null -> TileMode.Normal
                                     menu?.program?.id == program.id -> TileMode.Lifted
                                     else -> TileMode.Dimmed
@@ -127,10 +161,14 @@ fun HomeScreen(
                                         mode = mode,
                                         arriving = Programs.arrived == program.id,
                                         leaving = leaving == program.id,
+                                        running = running[program.id] == true,
+                                        glint = glint == program.id,
+                                        onIconBounds = { onIconBounds(program.id, it) },
                                         onLaunch = { onLaunch(program, it) },
                                         onMenu = { menu = MenuTarget(program, it) },
                                         onGone = {
                                             Programs.remove(program.id)
+                                            onRemoved(program)
                                             leaving = null
                                         },
                                     )
@@ -156,6 +194,11 @@ fun HomeScreen(
                 target = target,
                 screenWidth = screen.maxWidth,
                 screenHeight = screen.maxHeight,
+                running = running[target.program.id] == true,
+                onQuit = {
+                    menu = null
+                    onQuit(target.program)
+                },
                 onRun = {
                     menu = null
                     onLaunch(target.program, target.icon)
@@ -220,13 +263,15 @@ private fun ProgramMenu(
     target: MenuTarget,
     screenWidth: Int,
     screenHeight: Int,
+    running: Boolean,
+    onQuit: () -> Unit,
     onRun: () -> Unit,
     onSettings: () -> Unit,
     onRemove: () -> Unit,
 ) {
     val density = LocalDensity.current
     val width = with(density) { 264.dp.toPx() }
-    val height = with(density) { 226.dp.toPx() }
+    val height = with(density) { (if (running) 270 else 226).dp.toPx() }
     val gap = with(density) { 22.dp.toPx() }
     val margin = with(density) { 24.dp.toPx() }
     val toRight = target.icon.right + gap + width <= screenWidth - margin
@@ -256,7 +301,8 @@ private fun ProgramMenu(
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Lunaris.colors.divider))
         Spacer(Modifier.height(6.dp))
-        MenuItem(LunarisIcons.Play, stringResource(R.string.menu_run), Color.White, onRun)
+        MenuItem(LunarisIcons.Play, stringResource(if (running) R.string.menu_open else R.string.menu_run), Color.White, onRun)
+        if (running) MenuItem(LunarisIcons.Close, stringResource(R.string.menu_quit), Color.White, onQuit)
         MenuItem(LunarisIcons.Sliders, stringResource(R.string.menu_settings), Color.White, onSettings)
         MenuItem(LunarisIcons.Trash, stringResource(R.string.menu_remove), Color(0xFFFDA4AF), onRemove)
     }

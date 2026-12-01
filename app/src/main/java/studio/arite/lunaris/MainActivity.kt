@@ -1,24 +1,67 @@
 package studio.arite.lunaris
 
+import android.Manifest
+import android.app.ActivityOptions
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.delay
+import studio.arite.lunaris.display.Compositor
+import studio.arite.lunaris.display.Departure
 import studio.arite.lunaris.display.DisplayActivity
+import studio.arite.lunaris.programs.Look
 import studio.arite.lunaris.programs.Program
 import studio.arite.lunaris.programs.Programs
+import studio.arite.lunaris.programs.Recipes
+import studio.arite.lunaris.programs.SharedStorage
 import studio.arite.lunaris.runtime.WineRuntime
+import studio.arite.lunaris.ui.add.AddProgram
 import studio.arite.lunaris.ui.home.HomeScreen
+import studio.arite.lunaris.ui.launch.LaunchOverlay
+import studio.arite.lunaris.ui.launch.LaunchRequest
+import studio.arite.lunaris.ui.launch.ReturnOverlay
 import studio.arite.lunaris.ui.theme.LunarisTheme
 import studio.arite.lunaris.ui.theme.Sky
+import java.io.File
 
 class MainActivity : ComponentActivity() {
+    private var launch by mutableStateOf<LaunchRequest?>(null)
+    private var adding by mutableStateOf(false)
+    /** A program is on screen over the home screen. */
+    private var away by mutableStateOf(false)
+    /** Bumped on every resume, so screens can recheck what the user may have changed in Settings. */
+    private var resumes by mutableIntStateOf(0)
+    /** A quit program's last frame on its way back into its icon. */
+    private var returning by mutableStateOf<Returning?>(null)
+    private var glint by mutableStateOf<String?>(null)
+    /** Where each program's icon sits on screen, for animations to and from it. */
+    private val icons = HashMap<String, Rect>()
+
+    private class Returning(val program: Program, val frame: Bitmap, val icon: Rect) {
+        /** The frame sits exactly on the icon: show the real icon beneath it as it fades. */
+        var landed by mutableStateOf(false)
+    }
+
+    private val legacyStorage = registerForActivityResult(ActivityResultContracts.RequestPermission()) { resumes++ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -33,19 +76,117 @@ class MainActivity : ComponentActivity() {
         Programs.load(this)
         setContent {
             LunarisTheme {
-                HomeScreen(
-                    sky = Sky.Midnight,
-                    onLaunch = { program, _ -> launch(program) },
-                    onAdd = {},
-                    onSettings = {},
-                    onProgramSettings = {},
-                )
+                Box(Modifier.fillMaxSize()) {
+                    HomeScreen(
+                        sky = Sky.Midnight,
+                        onLaunch = ::start,
+                        onAdd = { adding = true },
+                        onSettings = {},
+                        onProgramSettings = {},
+                        onRemoved = { WineRuntime.forget(this@MainActivity, it.id) },
+                        onQuit = { WineRuntime.stop(this@MainActivity, it.id) },
+                        running = WineRuntime.running,
+                        launching = launch?.program?.id,
+                        returning = returning?.takeIf { !it.landed }?.program?.id,
+                        glint = glint,
+                        // Only where icons rest: while a program is up, the home screen is shrunk away.
+                        onIconBounds = { id, rect -> if (launch == null && !away && returning == null) icons[id] = rect },
+                        receded = launch != null || away,
+                        covered = adding,
+                    )
+                    LaunchedEffect(glint) {
+                        if (glint != null) {
+                            delay(1500)
+                            glint = null
+                        }
+                    }
+                    AddProgram(
+                        visible = adding,
+                        resumes = resumes,
+                        onDismiss = { adding = false },
+                        onAdd = {
+                            adding = false
+                            Programs.add(it)
+                        },
+                        onGrant = ::requestStorage,
+                    )
+                    launch?.let { request ->
+                        LaunchOverlay(
+                            request,
+                            onReveal = { showDisplay(request.program) },
+                            onDone = { if (launch === request) launch = null },
+                        )
+                    }
+                    returning?.let { r ->
+                        ReturnOverlay(
+                            r.frame, r.icon, r.program, Departure.slowdown(this@MainActivity),
+                            onLanded = {
+                                r.landed = true
+                                glint = r.program.id
+                            },
+                            onDone = { if (returning === r) returning = null },
+                        )
+                    }
+                }
             }
         }
     }
 
-    private fun launch(program: Program) {
-        startActivity(Intent(this, DisplayActivity::class.java))
-        WineRuntime.launch(this, listOf(program.exe))
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // Lets the debug bridge start a program as if its icon were tapped.
+        val id = intent.getStringExtra("debug.launch")
+        if (BuildConfig.DEBUG && id != null) {
+            window.decorView.postDelayed({
+                val program = Programs.all.firstOrNull { it.id == id }
+                val icon = icons[id]
+                if (program != null && icon != null) start(program, icon)
+            }, 600)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumes++
+        // Back from a program: the home screen comes forward again.
+        if (launch == null) away = false
+        // A program quit from its screen comes back into its icon; one with nothing to show just glints.
+        Departure.pending?.let { departure ->
+            Departure.pending = null
+            val program = Programs.all.firstOrNull { it.id == departure.program }
+            val icon = icons[departure.program]
+            returning = if (program != null && icon != null && departure.frame != null) Returning(program, departure.frame, icon) else null
+            if (returning == null) glint = departure.program
+        }
+    }
+
+    private fun requestStorage() {
+        val intent = SharedStorage.settingsIntent(this)
+        if (intent != null) startActivity(intent) else legacyStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+    }
+
+    private fun start(program: Program, icon: Rect) {
+        if (launch != null) return
+        icons[program.id] = icon
+        // Wine looks for the compositor as soon as it starts.
+        val metrics = resources.displayMetrics
+        Compositor.start(this, metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
+        Compositor.showPrefix(WineRuntime.prefixOf(this, program.id))
+        if (WineRuntime.running[program.id] == true) {
+            showDisplay(program)
+            return
+        }
+        val recipe = Recipes.byId(this, program.recipe)
+        val request = LaunchRequest(program, icon, recipe?.look ?: Look.Default, recipe?.short)
+        launch = request
+        WineRuntime.launch(this, program.id, File(program.exe)) { stage ->
+            runOnUiThread { request.stage = stage }
+        }
+    }
+
+    private fun showDisplay(program: Program) {
+        away = true
+        val options = ActivityOptions.makeCustomAnimation(this, android.R.anim.fade_in, android.R.anim.fade_out)
+        startActivity(Intent(this, DisplayActivity::class.java).putExtra(DisplayActivity.EXTRA_PROGRAM, program.id), options.toBundle())
     }
 }

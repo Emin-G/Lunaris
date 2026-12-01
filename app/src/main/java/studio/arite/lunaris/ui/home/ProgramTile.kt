@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -25,6 +26,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -48,7 +54,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.animation.core.FastOutSlowInEasing
+import kotlinx.coroutines.delay
 import studio.arite.lunaris.R
+import kotlin.math.PI
+import kotlin.math.sin
 import studio.arite.lunaris.programs.Program
 import studio.arite.lunaris.ui.theme.LunarisMotion
 import studio.arite.lunaris.ui.theme.LunarisType
@@ -82,6 +92,42 @@ fun ProgramIcon(program: Program, size: Dp, modifier: Modifier = Modifier) {
     }
 }
 
+private val moonlight = Color(0xFFDCE4FF)
+
+/**
+ * Light around an icon as moonlight passes over it: a soft halo that swells and fades, and a small
+ * four-pointed star that flashes on the top corner as the light reaches it.
+ */
+private fun Modifier.moonGlint(p: Float) = drawWithContent {
+    val strength = sin(p * PI.toFloat())
+    val center = Offset(size.width / 2, size.height / 2)
+    val halo = size.minDimension * (0.62f + 0.18f * strength)
+    drawCircle(
+        Brush.radialGradient(listOf(moonlight.copy(alpha = 0.32f * strength), Color.Transparent), center, halo),
+        halo, center,
+    )
+    drawContent()
+    val flash = sin(((p - 0.42f) / 0.36f).coerceIn(0f, 1f) * PI.toFloat())
+    if (flash > 0f) {
+        val at = Offset(size.width * 0.84f, size.height * 0.15f)
+        val arm = 15.dp.toPx() * flash
+        drawCircle(Brush.radialGradient(listOf(moonlight.copy(alpha = 0.7f * flash), Color.Transparent), at, arm * 1.6f), arm * 1.6f, at)
+        rotate(45f * p, at) {
+            for (i in 0 until 4) {
+                rotate(90f * i, at) {
+                    val ray = Path().apply {
+                        moveTo(at.x, at.y - arm)
+                        lineTo(at.x + arm * 0.1f, at.y)
+                        lineTo(at.x - arm * 0.1f, at.y)
+                        close()
+                    }
+                    drawPath(ray, Color.White.copy(alpha = flash))
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ProgramTile(
@@ -89,11 +135,22 @@ fun ProgramTile(
     mode: TileMode,
     arriving: Boolean,
     leaving: Boolean,
+    running: Boolean,
     onLaunch: (Rect) -> Unit,
     onMenu: (Rect) -> Unit,
     onGone: () -> Unit,
     modifier: Modifier = Modifier,
+    /** The program's screen has just landed back in the icon: catch the light and settle. */
+    glint: Boolean = false,
+    onIconBounds: (Rect) -> Unit = {},
 ) {
+    val shine = remember { Animatable(1f) }
+    LaunchedEffect(glint) {
+        if (!glint) return@LaunchedEffect
+        shine.snapTo(0f)
+        delay(180)
+        shine.animateTo(1f, tween(1100, easing = FastOutSlowInEasing))
+    }
     val presence = remember { Animatable(if (arriving) 0f else 1f) }
     LaunchedEffect(arriving, leaving) {
         when {
@@ -135,10 +192,7 @@ fun ProgramTile(
                 val s = 0.6f + 0.4f * p
                 scaleX = s
                 scaleY = s
-                alpha = when (mode) {
-                    TileMode.Hidden -> 0f
-                    else -> p.coerceIn(0f, 1f) * (1f - 0.7f * dim)
-                }
+                alpha = p.coerceIn(0f, 1f) * (1f - 0.7f * dim)
             }
             .then(
                 // Blur clips to the tile unless unbounded, which would cut off a lifted icon.
@@ -170,16 +224,49 @@ fun ProgramTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        ProgramIcon(
-            program, IconSize,
+        Box(
             Modifier
-                .onGloballyPositioned { bounds[0] = it.boundsInRoot() }
+                .onGloballyPositioned {
+                    bounds[0] = it.boundsInRoot()
+                    onIconBounds(bounds[0])
+                }
                 .graphicsLayer {
                     scaleX = iconScale
                     scaleY = iconScale
                     translationY = iconLift.dp.toPx()
-                },
-        )
+                    // A program away on its screen or landing back leaves its icon to the overlay.
+                    alpha = if (mode == TileMode.Hidden) 0f else 1f
+                }
+                .then(if (shine.value < 1f) Modifier.moonGlint(shine.value) else Modifier),
+        ) {
+            ProgramIcon(program, IconSize)
+            if (shine.value < 1f) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(IconSize * 0.29f))
+                        .drawBehind {
+                            // A wide soft band of moonlight with a bright core, drifting across the face.
+                            val p = shine.value
+                            val x = -size.width * 1.2f + p * size.width * 3.2f
+                            val strength = sin(p * PI.toFloat())
+                            drawRect(
+                                Brush.linearGradient(
+                                    0f to Color.Transparent, 0.5f to Color.White.copy(alpha = 0.32f * strength), 1f to Color.Transparent,
+                                    start = Offset(x, 0f), end = Offset(x + size.width, size.height),
+                                ),
+                            )
+                            val core = x + size.width * 0.5f
+                            drawRect(
+                                Brush.linearGradient(
+                                    0f to Color.Transparent, 0.5f to Color.White.copy(alpha = 0.55f * strength), 1f to Color.Transparent,
+                                    start = Offset(core - size.width * 0.08f, 0f), end = Offset(core + size.width * 0.08f, size.height * 0.16f),
+                                ),
+                            )
+                        },
+                )
+            }
+        }
         Text(
             program.name,
             style = LunarisType.label.copy(
@@ -189,6 +276,17 @@ fun ProgramTile(
             color = Color.White,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
+        )
+        val dot by animateFloatAsState(if (running) 1f else 0f, tween(400, easing = LunarisMotion.spring), label = "running")
+        Box(
+            Modifier
+                .size(5.dp)
+                .graphicsLayer {
+                    scaleX = dot
+                    scaleY = dot
+                    alpha = dot.coerceIn(0f, 1f)
+                }
+                .background(Color(0xFFB4C3F5), CircleShape),
         )
     }
 }

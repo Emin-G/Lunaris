@@ -1,27 +1,53 @@
 package studio.arite.lunaris.display
 
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.SurfaceHolder
 import android.view.ViewConfiguration
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ComposeView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import studio.arite.lunaris.BuildConfig
+import studio.arite.lunaris.R
+import studio.arite.lunaris.runtime.WineRuntime
+import studio.arite.lunaris.ui.theme.LunarisTheme
 import kotlin.math.abs
 
 class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var view: DisplayView
+    /** The home-screen program on screen; null for programs started some other way. */
+    private var program by mutableStateOf<String?>(null)
+    private var quickOpen by mutableStateOf(false)
+    private var quitting by mutableStateOf(false)
+    private lateinit var root: FrameLayout
     private var twoFingerStart = 0L
     private var consumedKey = 0
     private var singleTap = false
@@ -57,14 +83,102 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         val metrics = resources.displayMetrics
         Compositor.start(this, metrics.widthPixels, metrics.heightPixels, metrics.densityDpi)
 
+        program = intent.getStringExtra(EXTRA_PROGRAM)
         view = DisplayView(this)
         view.holder.addCallback(this)
         view.setOnTouchListener { _, event ->
             if (event.isFromSource(InputDevice.SOURCE_MOUSE)) onMouse(event) else onPointer(event)
         }
         view.setOnGenericMotionListener { _, event -> event.isFromSource(InputDevice.SOURCE_MOUSE) && onMouse(event) }
-        setContentView(view)
+        val quick = ComposeView(this).apply {
+            setContent {
+                LunarisTheme {
+                    QuickBar(
+                        open = quickOpen,
+                        onToggle = { quickOpen = !quickOpen },
+                        onHome = ::goHome,
+                        onKeyboard = {
+                            quickOpen = false
+                            toggleKeyboard()
+                        },
+                        onQuit = { quit() },
+                    )
+                    CloseWhenGone()
+                }
+            }
+        }
+        root = FrameLayout(this).apply {
+            addView(view, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(quick, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+        }
+        setContentView(root)
         view.requestFocus()
+        // Back must not drop the user out of a program by accident: it opens the quick bar instead.
+        onBackPressedDispatcher.addCallback(this) {
+            quickOpen = !quickOpen
+            if (!quickOpen) view.requestFocus()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        program = intent.getStringExtra(EXTRA_PROGRAM) ?: program
+        quickOpen = false
+        // Lets the debug bridge play the quit animation without touching the screen.
+        if (BuildConfig.DEBUG && intent.getStringExtra("debug.quit") != null) quit()
+    }
+
+    /** Back to the home screen, leaving the program running. */
+    private fun goHome() = close()
+
+    /**
+     * Quits the program. Its last frame is handed to the home screen, which shrinks it back into
+     * the program's icon; a program that already ended has no frame left to hand over.
+     */
+    private fun quit(ended: Boolean = false) {
+        if (quitting) return
+        quitting = true
+        quickOpen = false
+        val id = program
+        val leave = { frame: Bitmap? ->
+            if (!ended) WineRuntime.stop(this, id)
+            if (id == null) {
+                close()
+            } else {
+                Departure.pending = Departure.Pending(id, frame)
+                close(animate = false)
+            }
+        }
+        if (ended || id == null || view.width == 0 || view.height == 0) return leave(null)
+        val frame = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        PixelCopy.request(view, frame, { result ->
+            leave(if (result == PixelCopy.SUCCESS) frame else null)
+        }, Handler(Looper.getMainLooper()))
+    }
+
+    private fun close(animate: Boolean = true) {
+        quickOpen = false
+        finish()
+        val exit = if (animate) android.R.anim.fade_out else 0
+        val enter = if (animate) R.anim.hold else 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, enter, exit)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(enter, exit)
+        }
+    }
+
+    /** When the program ends by itself, its screen goes away as if it were quit. */
+    @Composable
+    private fun CloseWhenGone() {
+        val id = program ?: return
+        val alive = WineRuntime.running[id] == true
+        var seen by remember(id) { mutableStateOf(false) }
+        LaunchedEffect(id, alive) {
+            if (alive) seen = true else if (seen && !quitting && !isFinishing) quit(ended = true)
+        }
     }
 
     override fun onStart() {
@@ -269,10 +383,11 @@ class DisplayActivity : ComponentActivity(), SurfaceHolder.Callback {
         Compositor.releaseSurface(holder.surface)
     }
 
-    private companion object {
-        const val TAG = "LunarisDisplay"
-        const val CARET_SETTLE_MS = 250L
-        const val CARET_REACH_DP = 48
-        const val KEYBOARD_MIN_DP = 120
+    companion object {
+        const val EXTRA_PROGRAM = "program"
+        private const val TAG = "LunarisDisplay"
+        private const val CARET_SETTLE_MS = 250L
+        private const val CARET_REACH_DP = 48
+        private const val KEYBOARD_MIN_DP = 120
     }
 }

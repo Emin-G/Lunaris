@@ -2,15 +2,29 @@ package studio.arite.lunaris.runtime
 
 import android.content.Context
 import android.content.res.AssetManager
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import studio.arite.lunaris.display.Compositor
 import java.io.File
+import java.io.IOException
+import java.nio.file.FileVisitResult
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** Starts Windows programs under Wine, inside the app process' sandbox. */
 object WineRuntime {
     private const val TAG = "LunarisWine"
     private const val LOG_LIMIT = 4L shl 20
+    private const val EARLY_EXIT_MS = 1500L
+    private const val SETTLE_MS = 500L
+    private const val POLL_MS = 1000L
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "wine-launcher") }
 
     internal class Paths(context: Context) {
@@ -23,13 +37,24 @@ object WineRuntime {
         val wine = File(home, "wine/bin/wine")
         val server = File(home, "wine/bin/wineserver")
         val dlls = File(home, "wine/lib/wine")
+        /** The shared prefix the debug bridge uses; programs on the home screen each have their own. */
         val prefix = File(home, "prefix")
+        val prefixes = File(home, "prefixes")
         val dxvk = File(home, "dxvk")
         val xkb = File(home, "xkb")
         val log = File(home, "logs/wine.log")
     }
 
-    fun environment(context: Context): Map<String, String> {
+    enum class Stage { Preparing, Starting, Started, Failed }
+
+    private val main = Handler(Looper.getMainLooper())
+
+    /** Home-screen programs whose Wine is up, by program id. Changed on the main thread. */
+    val running: SnapshotStateMap<String, Boolean> = mutableStateMapOf()
+
+    fun prefixOf(context: Context, programId: String) = File(Paths(context).prefixes, programId)
+
+    fun environment(context: Context, prefix: File = Paths(context).prefix): Map<String, String> {
         val paths = Paths(context)
         val socket = Compositor.socket(context)
         return mapOf(
@@ -40,7 +65,7 @@ object WineRuntime {
             "LUNARIS_EXEC_HOOK" to paths.execHook.path,
             "WINELOADER" to paths.wine.path,
             "WINESERVER" to paths.server.path,
-            "WINEPREFIX" to paths.prefix.path,
+            "WINEPREFIX" to prefix.path,
             "WINEDLLPATH" to paths.dlls.path,
             "WINEDEBUG" to "-all",
             // No Mono or Gecko: Wine would offer to download them.
@@ -54,38 +79,139 @@ object WineRuntime {
         )
     }
 
-    /** Runs `wine args` in the background once the prefix is set up. */
+    /** Runs `wine args` in the shared prefix, in the background once it is set up. */
     fun launch(context: Context, args: List<String>) {
         val app = context.applicationContext
+        val prefix = Paths(app).prefix
+        Compositor.showPrefix(prefix)
         worker.execute {
             try {
-                prepare(app)
-                start(app, Paths(app).wine, args)
+                prepare(app, prefix)
+                start(app, Paths(app).wine, args, prefix)
             } catch (e: Exception) {
                 Log.e(TAG, "cannot start $args", e)
             }
         }
     }
 
-    internal fun run(context: Context, program: File, args: List<String>): Int =
-        start(context, program, args).waitFor()
+    /** Starts a home-screen program in its own prefix, from its folder, reporting how far it got. */
+    fun launch(context: Context, programId: String, exe: File, onStage: (Stage) -> Unit) {
+        val app = context.applicationContext
+        val prefix = prefixOf(app, programId)
+        worker.execute {
+            try {
+                onStage(Stage.Preparing)
+                prepare(app, prefix)
+                onStage(Stage.Starting)
+                val process = start(app, Paths(app).wine, listOf(exe.path), prefix, exe.parentFile)
+                // Wine gives up within moments when the program can't be loaded at all. A launcher
+                // that hands over to another process and exits leaves that one running instead.
+                if (process.waitFor(EARLY_EXIT_MS, TimeUnit.MILLISECONDS)) {
+                    Thread.sleep(SETTLE_MS)
+                    if (!busy(prefix)) {
+                        Log.w(TAG, "$exe exited at once with ${process.exitValue()}")
+                        onStage(Stage.Failed)
+                        return@execute
+                    }
+                }
+                main.post { running[programId] = true }
+                Thread({ watch(programId, process, prefix) }, "wine-$programId").apply { isDaemon = true }.start()
+                onStage(Stage.Started)
+            } catch (e: Exception) {
+                Log.e(TAG, "cannot start $exe", e)
+                onStage(Stage.Failed)
+            }
+        }
+    }
 
-    internal fun start(context: Context, program: File, args: List<String>): Process {
+    /**
+     * A program has ended once nothing of its own runs in its prefix any more, not when the process
+     * we started exits: updaters restart programs, and programs hand work to other processes.
+     */
+    private fun watch(programId: String, process: Process, prefix: File) {
+        var idle = 0
+        while (idle < 2) {
+            Thread.sleep(POLL_MS)
+            idle = if (process.isAlive || busy(prefix)) 0 else idle + 1
+        }
+        Log.i(TAG, "$programId has ended")
+        main.post { running.remove(programId) }
+    }
+
+    /** Wine's own background processes, which stay up for a while after programs end. */
+    private val system = listOf(
+        "services.exe", "winedevice.exe", "explorer.exe", "plugplay.exe", "svchost.exe", "rpcss.exe",
+        "conhost.exe", "winemenubuilder", "wineboot.exe", "start.exe", "wineserver",
+    )
+
+    /** Whether any program other than Wine's own runs in [prefix]. Our processes' environments are readable. */
+    private fun busy(prefix: File): Boolean {
+        val wanted = "WINEPREFIX=${prefix.path}"
+        return File("/proc").listFiles().orEmpty().any { dir ->
+            dir.name.all(Char::isDigit) && runCatching {
+                val name = File(dir, "comm").readText().trim()
+                val command = File(dir, "cmdline").readText()
+                if (system.any { name.startsWith(it.take(15)) } || command.contains("/wineserver")) return@runCatching false
+                File(dir, "environ").readText().split('\u0000').any { it == wanted }
+            }.getOrDefault(false)
+        }
+    }
+
+    /** Ends every process in a program's prefix, as if it were shut down. */
+    fun stop(context: Context, programId: String?) {
+        val app = context.applicationContext
+        val prefix = programId?.let { prefixOf(app, it) } ?: Paths(app).prefix
+        worker.execute { runCatching { run(app, Paths(app).server, listOf("-k"), prefix) } }
+    }
+
+    /** Stops a program's Wine and deletes its prefix, leaving the program's own files alone. */
+    fun forget(context: Context, programId: String) {
+        val app = context.applicationContext
+        val prefix = prefixOf(app, programId)
+        worker.execute {
+            if (!prefix.isDirectory) return@execute
+            runCatching { run(app, Paths(app).server, listOf("-k"), prefix) }
+            runCatching { deleteTree(prefix) }.onFailure { Log.e(TAG, "cannot delete $prefix", it) }
+        }
+    }
+
+    internal fun run(context: Context, program: File, args: List<String>, prefix: File): Int =
+        start(context, program, args, prefix).waitFor()
+
+    internal fun start(context: Context, program: File, args: List<String>, prefix: File, directory: File? = null): Process {
         val paths = Paths(context)
         paths.log.parentFile?.mkdirs()
         if (paths.log.length() > LOG_LIMIT) paths.log.delete()
-        Log.i(TAG, "starting ${program.name} $args")
+        Log.i(TAG, "starting ${program.name} $args in ${prefix.name}")
         return ProcessBuilder(listOf(paths.loader.path, "--library-path", paths.libraries.path, program.path) + args)
-            .directory(paths.home)
+            .directory(directory?.takeIf { it.isDirectory } ?: paths.home)
             .redirectErrorStream(true)
             .redirectOutput(ProcessBuilder.Redirect.appendTo(paths.log))
-            .apply { environment().putAll(environment(context)) }
+            .apply { environment().putAll(environment(context, prefix)) }
             .start()
     }
 
-    private fun prepare(context: Context) {
+    private fun prepare(context: Context, prefix: File) {
         installAssets(context, "xkb", Paths(context).xkb)
-        Prefix.ensure(context)
+        Prefix.ensure(context, prefix)
+    }
+
+    /**
+     * Deletes a directory without following symbolic links: a prefix links drive z: to the root
+     * and fonts and DLLs into the app and system, none of which may be touched.
+     */
+    private fun deleteTree(dir: File) {
+        Files.walkFileTree(dir.toPath(), object : SimpleFileVisitor<Path>() {
+            override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
+                Files.delete(file)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                Files.delete(dir)
+                return FileVisitResult.CONTINUE
+            }
+        })
     }
 
     /** Copies an asset directory out of the APK once per app update. */

@@ -208,22 +208,41 @@ internal object DevBridge {
                 latch.countDown()
                 return@post
             }
+            // The window's views and a SurfaceView's content are separate layers: copy both and
+            // lay the views, which are see-through over the SurfaceView, on top.
             val surfaceView = findSurfaceView(view)
-            val bitmap = Bitmap.createBitmap(
-                surfaceView?.width ?: view.width, surfaceView?.height ?: view.height, Bitmap.Config.ARGB_8888)
-            val done = PixelCopy.OnPixelCopyFinishedListener { result ->
-                if (result == PixelCopy.SUCCESS) {
-                    png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
-                }
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            val views = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            val finish = {
+                png = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
                 bitmap.recycle()
+                views.recycle()
                 latch.countDown()
             }
+            val copyViews = {
+                PixelCopy.request(window, views, { result ->
+                    if (result == PixelCopy.SUCCESS) Canvas(bitmap).drawBitmap(views, 0f, 0f, null)
+                    finish()
+                }, copyHandler)
+            }
             try {
-                if (surfaceView != null) PixelCopy.request(surfaceView, bitmap, done, copyHandler)
-                else PixelCopy.request(window, bitmap, done, copyHandler)
+                if (surfaceView == null) {
+                    copyViews()
+                } else {
+                    val surface = Bitmap.createBitmap(surfaceView.width, surfaceView.height, Bitmap.Config.ARGB_8888)
+                    PixelCopy.request(surfaceView, surface, { result ->
+                        if (result == PixelCopy.SUCCESS) {
+                            val at = IntArray(2).also(surfaceView::getLocationInWindow)
+                            Canvas(bitmap).drawBitmap(surface, at[0].toFloat(), at[1].toFloat(), null)
+                        }
+                        surface.recycle()
+                        Handler(Looper.getMainLooper()).post { copyViews() }
+                    }, copyHandler)
+                }
             } catch (e: IllegalArgumentException) {
                 Log.w(TAG, "screenshot failed", e)
                 bitmap.recycle()
+                views.recycle()
                 latch.countDown()
             }
         }
@@ -237,11 +256,17 @@ internal object DevBridge {
         return null
     }
 
+    /** The body is the activity, then optional `key=value` string extras, one per line. */
     private fun startActivity(req: Request): String {
-        val name = req.body.readBytes().toString(Charsets.UTF_8).trim()
+        val lines = req.body.readBytes().toString(Charsets.UTF_8).lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val name = lines.firstOrNull().orEmpty()
         val className = if (name.startsWith(".")) app.packageName + name else name
         require(className.startsWith(app.packageName + ".")) { "not a Lunaris activity: $className" }
         val intent = Intent().setClassName(app.packageName, className)
+        lines.drop(1).forEach { line ->
+            val (key, value) = line.split('=', limit = 2).let { it[0] to it.getOrElse(1) { "" } }
+            intent.putExtra(key, value)
+        }
         val activity = current?.get()
         Handler(Looper.getMainLooper()).post {
             if (activity != null) activity.startActivity(intent)
