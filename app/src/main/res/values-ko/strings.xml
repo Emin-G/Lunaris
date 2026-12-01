@@ -4,4 +4,27 @@
     <string name="tagline">창으로 스며드는 달빛처럼, Android에서 Windows 데스크톱 앱을 실행해요.</string>
     <string name="display_scale">화면 배율: %1$d%%</string>
     <string name="display_scale_hint">다음에 프로그램을 시작할 때 적용돼요. 바꾸면 열려 있는 프로그램이 닫혀요.</string>
+    <string name="sky_midnight">심야</string>
+    <string name="sky_dusk">새벽</string>
+    <string name="sky_moonlight">달빛</string>
+    <string name="moon_new">삭</string>
+    <string name="moon_waxing_crescent">초승달</string>
+    <string name="moon_first_quarter">상현달</string>
+    <string name="moon_waxing_gibbous">차오르는 달</string>
+    <string name="moon_full">보름달</string>
+    <string name="moon_waning_gibbous">기우는 달</string>
+    <string name="moon_last_quarter">하현달</string>
+    <string name="moon_waning_crescent">그믐달</string>
+    <string name="home_add">추가</string>
+    <string name="home_settings">설정</string>
+    <string name="home_empty_title">아직 프로그램이 없어요</string>
+    <string name="home_empty_body">아래 추가 버튼으로 Windows 프로그램 폴더를 골라 보세요</string>
+    <string name="launch_program">%1$s 실행</string>
+    <string name="menu_run">실행</string>
+    <string name="menu_settings">프로그램 설정</string>
+    <string name="menu_remove">홈에서 제거</string>
+    <string name="remove_question">홈에서 제거할까요?</string>
+    <string name="remove_body">프로그램 폴더의 파일은 그대로 남아요.\n이 프로그램 전용 Wine 환경과 설정은 함께 지워져요.</string>
+    <string name="cancel">취소</string>
+    <string name="remove">제거</string>
 </resources>

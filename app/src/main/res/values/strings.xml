@@ -5,4 +5,27 @@
     <string name="tagline">Run Windows desktop apps on Android, with the grace of moonlight through the window.</string>
     <string name="display_scale">Display scale: %1$d%%</string>
     <string name="display_scale_hint">Applies the next time a program starts. Changing it closes programs that are still open.</string>
+    <string name="sky_midnight">Midnight</string>
+    <string name="sky_dusk">Dusk</string>
+    <string name="sky_moonlight">Moonlight</string>
+    <string name="moon_new">New moon</string>
+    <string name="moon_waxing_crescent">Waxing crescent</string>
+    <string name="moon_first_quarter">First quarter</string>
+    <string name="moon_waxing_gibbous">Waxing gibbous</string>
+    <string name="moon_full">Full moon</string>
+    <string name="moon_waning_gibbous">Waning gibbous</string>
+    <string name="moon_last_quarter">Last quarter</string>
+    <string name="moon_waning_crescent">Waning crescent</string>
+    <string name="home_add">Add</string>
+    <string name="home_settings">Settings</string>
+    <string name="home_empty_title">No programs yet</string>
+    <string name="home_empty_body">Tap Add below to pick a folder with a Windows program</string>
+    <string name="launch_program">Run %1$s</string>
+    <string name="menu_run">Run</string>
+    <string name="menu_settings">Program settings</string>
+    <string name="menu_remove">Remove from home</string>
+    <string name="remove_question">Remove from home?</string>
+    <string name="remove_body">Files in the program\'s folder stay where they are.\nThis program\'s own Wine environment and settings are deleted with it.</string>
+    <string name="cancel">Cancel</string>
+    <string name="remove">Remove</string>
 </resources>
