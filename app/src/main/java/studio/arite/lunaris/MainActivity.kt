@@ -18,24 +18,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import studio.arite.lunaris.display.Compositor
 import studio.arite.lunaris.display.Departure
 import studio.arite.lunaris.display.DisplayActivity
 import studio.arite.lunaris.programs.Look
 import studio.arite.lunaris.programs.Program
 import studio.arite.lunaris.programs.Programs
+import studio.arite.lunaris.programs.ProgramIcons
 import studio.arite.lunaris.programs.Recipes
 import studio.arite.lunaris.programs.SharedStorage
 import studio.arite.lunaris.runtime.DisplayScale
 import studio.arite.lunaris.runtime.WineRuntime
 import studio.arite.lunaris.ui.add.AddProgram
 import studio.arite.lunaris.ui.home.HomeScreen
+import studio.arite.lunaris.ui.home.TunedIcons
 import studio.arite.lunaris.ui.launch.LaunchOverlay
 import studio.arite.lunaris.ui.launch.LaunchRequest
 import studio.arite.lunaris.ui.launch.ReturnOverlay
@@ -93,7 +98,10 @@ class MainActivity : ComponentActivity() {
                         onAdd = { adding = true },
                         onSettings = { settings = SettingsTarget.Launcher },
                         onProgramSettings = { settings = SettingsTarget.ForProgram(it.id) },
-                        onRemoved = { WineRuntime.forget(this@MainActivity, it.id) },
+                        onRemoved = {
+                            WineRuntime.forget(this@MainActivity, it.id)
+                            ProgramIcons.delete(this@MainActivity, it.icon)
+                        },
                         onQuit = { WineRuntime.stop(this@MainActivity, it.id) },
                         running = WineRuntime.running,
                         launching = launch?.program?.id,
@@ -106,6 +114,22 @@ class MainActivity : ComponentActivity() {
                         removeRequest = removeRequest,
                         onRemoveRequestSeen = { removeRequest = null },
                     )
+                    // Programs added, or from before icons existed, get the icon in their exe.
+                    LaunchedEffect(Unit) {
+                        snapshotFlow { Programs.all.filter { it.icon == null }.map { it.id to it.exe } }.collect { missing ->
+                            missing.forEach { (id, exe) ->
+                                // A tuned program wears the icon drawn for it instead.
+                                Programs.all.firstOrNull { it.id == id && it.icon == null && TunedIcons.of(it.recipe) != null }?.let {
+                                    Programs.update(it.withTunedIcon())
+                                    return@forEach
+                                }
+                                val saved = withContext(Dispatchers.IO) {
+                                    File(exe).takeIf { it.isAbsolute && it.isFile }?.let { ProgramIcons.fromExe(this@MainActivity, it, id) }
+                                }
+                                Programs.all.firstOrNull { it.id == id && it.icon == null }?.let { Programs.update(it.withIcon(saved)) }
+                            }
+                        }
+                    }
                     LaunchedEffect(glint) {
                         if (glint != null) {
                             delay(2200)
@@ -205,7 +229,9 @@ class MainActivity : ComponentActivity() {
         Compositor.expectWindow(WineRuntime.prefixOf(this, program.id), program.maximized)
         val args = program.args.split(' ').filter { it.isNotBlank() }
         val scale = program.scale ?: DisplayScale.get(this)
-        WineRuntime.launch(this, program.id, File(program.exe), args, scale, program.maximized) { stage ->
+        // A program's own drives win over the launcher's on the same letter.
+        val drives = (LauncherSettings.drives + program.drives).associate { it.letter to File(it.path) }
+        WineRuntime.launch(this, program.id, File(program.exe), args, scale, program.maximized, program.folder?.let(::File), drives) { stage ->
             runOnUiThread { request.stage = stage }
         }
     }

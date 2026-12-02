@@ -112,25 +112,32 @@ object WineRuntime {
         }
     }
 
-    /** Starts a home-screen program in its own prefix, from its folder, reporting how far it got. */
+    /**
+     * Starts a home-screen program in its own prefix, from its folder, reporting how far it got.
+     * Windows sees [root] (or the exe's folder) as D:, [drives] as theirs, and nothing else of the device.
+     */
     fun launch(
         context: Context, programId: String, exe: File, args: List<String>, scale: Int, maximized: Boolean,
-        onStage: (Stage) -> Unit,
+        root: File?, drives: Map<Char, File>, onStage: (Stage) -> Unit,
     ) {
         val app = context.applicationContext
         val prefix = prefixOf(app, programId)
-        // Windows sees the program's folder as its own drive, and nothing else of the device.
         // Wine's own programs (notepad) are run by name and need no drive.
         val folder = exe.parentFile?.takeIf { exe.isAbsolute }
-        val drives = folder?.let { mapOf(PROGRAM_DRIVE to it) }.orEmpty()
-        val path = if (folder != null) "${PROGRAM_DRIVE.uppercaseChar()}:\\${exe.name}" else exe.path
+        val top = root?.takeIf { folder != null && exe.path.startsWith(it.path + "/") } ?: folder
+        val mapped = top?.let { drives.filterKeys { it != 'c' && it != PROGRAM_DRIVE } + (PROGRAM_DRIVE to it) }.orEmpty()
+        val path = if (top != null) {
+            "${PROGRAM_DRIVE.uppercaseChar()}:\\" + exe.path.removePrefix(top.path + "/").replace('/', '\\')
+        } else {
+            exe.path
+        }
         // `start /max` passes SW_SHOWMAXIMIZED to the program, as a maximised shortcut does; /wait
         // keeps start.exe around for as long as the program runs.
         val command = (if (maximized) listOf("start", "/wait", "/max", path) else listOf(path)) + args
         worker.execute {
             try {
                 onStage(Stage.Preparing)
-                prepare(app, prefix, scale, drives)
+                prepare(app, prefix, scale, mapped)
                 onStage(Stage.Starting)
                 val process = start(app, Paths(app).wine, command, prefix, folder)
                 // Wine gives up within moments when the program can't be loaded at all. A launcher

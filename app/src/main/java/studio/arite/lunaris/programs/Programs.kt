@@ -43,9 +43,54 @@ data class Program(
     val scale: Int? = null,
     /** Asks the program to open its first window maximised, like a shortcut set to run maximised. */
     val maximized: Boolean = true,
+    /** The folder chosen when adding, seen by Windows as drive D:; null means the exe's own folder. */
+    val folder: String? = null,
+    /** The icon's file under files/icons; null until looked for in the exe, "" for the monogram. */
+    val icon: String? = null,
+    /** The icon is a picture to fill the tile with, rather than the program's own icon to sit on it. */
+    val iconFills: Boolean = false,
+    /** More folders Windows sees as drives, besides D: and the launcher's. */
+    val drives: List<Drive> = emptyList(),
 ) {
     val monogram: String
         get() = name.trim().let { if (it.isEmpty()) "?" else String(Character.toChars(it.codePointAt(0))).uppercase() }
+
+    /**
+     * This program with [saved] as its icon (null: its monogram), tinted to match: tuned programs
+     * keep the colours their tuning gives them.
+     */
+    /** This program wearing the icon Lunaris draws for its tuning. */
+    fun withTunedIcon(): Program = copy(icon = TUNED_ICON, iconFills = false)
+
+    val isTunedIcon: Boolean get() = icon == TUNED_ICON
+
+    companion object {
+        /** [icon] for the icon Lunaris draws for a tuned program. */
+        const val TUNED_ICON = "tuned"
+    }
+
+    fun withIcon(saved: ProgramIcons.Saved?, fills: Boolean = false): Program = copy(
+        icon = saved?.name ?: "",
+        iconFills = saved != null && fills,
+        palette = when {
+            recipe != null -> palette
+            saved == null -> Palette.forName(name)
+            else -> saved.palette ?: Palette.forName(name)
+        },
+    )
+}
+
+/** A folder Windows sees as a drive. */
+data class Drive(val letter: Char, val path: String) {
+    companion object {
+        fun toJson(drives: List<Drive>) = JSONArray().apply { drives.forEach { put(JSONObject().put("letter", it.letter.toString()).put("path", it.path)) } }
+
+        fun fromJson(array: JSONArray?): List<Drive> = (0 until (array?.length() ?: 0)).mapNotNull { i ->
+            val o = array!!.getJSONObject(i)
+            val letter = o.optString("letter").firstOrNull()?.lowercaseChar() ?: return@mapNotNull null
+            Drive(letter, o.optString("path").ifEmpty { return@mapNotNull null })
+        }
+    }
 }
 
 /** The home screen's programs, kept in programs.json under the app's files. */
@@ -74,6 +119,10 @@ object Programs {
                 args = o.optString("args"),
                 scale = if (o.has("scale")) o.getInt("scale") else null,
                 maximized = o.optBoolean("maximized", true),
+                folder = o.optString("folder").ifEmpty { null },
+                icon = if (o.has("icon")) o.getString("icon") else null,
+                iconFills = o.optBoolean("iconFills"),
+                drives = Drive.fromJson(o.optJSONArray("drives")),
             )
         }
     }
@@ -109,6 +158,10 @@ object Programs {
                 if (p.args.isNotEmpty()) put("args", p.args)
                 p.scale?.let { put("scale", it) }
                 put("maximized", p.maximized)
+                p.folder?.let { put("folder", it) }
+                p.icon?.let { put("icon", it) }
+                if (p.iconFills) put("iconFills", true)
+                if (p.drives.isNotEmpty()) put("drives", Drive.toJson(p.drives))
             })
         }
         file?.let { f ->

@@ -136,4 +136,21 @@
     <string name="program_maximized">Start maximised</string>
     <string name="program_maximized_note">Opens the program\'s window to fill the screen</string>
     <string name="program_remove_note">Files in its folder stay where they are</string>
+    <string name="program_icon">Icon</string>
+    <string name="program_icon_note">How the program looks on the home screen</string>
+    <string name="icon_picture">Picture</string>
+    <string name="icon_program">Program\'s own</string>
+    <string name="icon_letter">Letter</string>
+    <string name="settings_drives">Drives</string>
+    <string name="drives_program_folder">The program\'s folder</string>
+    <string name="drives_everyone">For every program</string>
+    <string name="drives_everyone_note">Every program sees these folders as drives</string>
+    <string name="drives_add">Add a folder</string>
+    <string name="drives_whole_storage">The program sees everything in this storage</string>
+    <string name="drives_pick_title">Which folder should be a drive?</string>
+    <string name="drives_use">Use as %1$s:</string>
+    <string name="drives_whole_title">Connect all of %1$s?</string>
+    <string name="drives_whole_body">The program will see, and can change, every file in it, not just its own.</string>
+    <string name="drives_connect">Connect</string>
+    <string name="icon_tuned">Tuned</string>
 </resources>

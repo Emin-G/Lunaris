@@ -3,6 +3,8 @@ package studio.arite.lunaris.settings
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.mutableStateOf
+import org.json.JSONArray
+import studio.arite.lunaris.programs.Drive
 
 /** Light needs a font with thin weights; the system font has none, so it waits for a bundled one. */
 enum class ClockStyle { Bold, Wide, Light }
@@ -18,6 +20,7 @@ object LauncherSettings {
     private val moonState = mutableStateOf(true)
     private val autoKeyboardState = mutableStateOf(true)
     private val holdState = mutableStateOf(true)
+    private val drivesState = mutableStateOf<List<Drive>>(emptyList())
 
     val sky: String get() = skyState.value
     val clock: Boolean get() = clockState.value
@@ -27,6 +30,8 @@ object LauncherSettings {
     val moon: Boolean get() = moonState.value
     val autoKeyboard: Boolean get() = autoKeyboardState.value
     val holdForRightClick: Boolean get() = holdState.value
+    /** Folders every program sees as drives. */
+    val drives: List<Drive> get() = drivesState.value
 
     fun load(context: Context) {
         if (::prefs.isInitialized) return
@@ -39,6 +44,7 @@ object LauncherSettings {
         moonState.value = prefs.getBoolean("moon", moon)
         autoKeyboardState.value = prefs.getBoolean("auto_keyboard", autoKeyboard)
         holdState.value = prefs.getBoolean("hold_right_click", holdForRightClick)
+        drivesState.value = runCatching { Drive.fromJson(JSONArray(prefs.getString("drives", "[]"))) }.getOrDefault(emptyList())
     }
 
     fun setSky(value: String) { skyState.value = value; prefs.edit().putString("sky", value).apply() }
@@ -48,4 +54,5 @@ object LauncherSettings {
     fun setMoon(value: Boolean) { moonState.value = value; prefs.edit().putBoolean("moon", value).apply() }
     fun setAutoKeyboard(value: Boolean) { autoKeyboardState.value = value; prefs.edit().putBoolean("auto_keyboard", value).apply() }
     fun setHoldForRightClick(value: Boolean) { holdState.value = value; prefs.edit().putBoolean("hold_right_click", value).apply() }
+    fun setDrives(value: List<Drive>) { drivesState.value = value; prefs.edit().putString("drives", Drive.toJson(value).toString()).apply() }
 }

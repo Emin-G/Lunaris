@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -23,16 +22,15 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import studio.arite.lunaris.programs.Program
+import studio.arite.lunaris.programs.ProgramIcons
+import studio.arite.lunaris.ui.home.IconFace
 import kotlin.math.roundToInt
 
 /** Quick to leave, long and soft to arrive, like a card settling into place. */
@@ -57,6 +55,7 @@ fun ReturnOverlay(frame: Bitmap, icon: Rect, program: Program, slowdown: Float, 
         fade.animateTo(0f, tween((FADE_MS * slowdown).toInt()))
         onDone()
     }
+    val face = remember(program.icon) { program.icon?.takeIf { it.isNotEmpty() }?.let(ProgramIcons::cached) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val density = LocalDensity.current
         val width = constraints.maxWidth.toFloat()
@@ -97,15 +96,8 @@ fun ReturnOverlay(frame: Bitmap, icon: Rect, program: Program, slowdown: Float, 
                         .background(Brush.verticalGradient(0f to Color(0x38FFFFFF), 0.46f to Color.Transparent)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        program.monogram,
-                        style = TextStyle(
-                            fontSize = (minOf(w, h) * 0.42f).toSp(),
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
-                            shadow = Shadow(Color(0x40000000), Offset(0f, 4f), 8f),
-                        ),
-                    )
+                    // The same face as the tile it lands on, so nothing changes when they swap.
+                    IconFace(program, face, program.iconFills, minOf(w, h).toDp())
                 }
             }
         }

@@ -54,6 +54,7 @@ import studio.arite.lunaris.programs.Program
 import studio.arite.lunaris.programs.Programs
 import studio.arite.lunaris.settings.LauncherSettings
 import studio.arite.lunaris.ui.kit.ButtonStyle
+import studio.arite.lunaris.ui.kit.ConfirmDialog
 import studio.arite.lunaris.ui.kit.LunarisIcons
 import studio.arite.lunaris.ui.kit.PillButton
 import studio.arite.lunaris.ui.kit.glass
@@ -235,14 +236,17 @@ fun HomeScreen(
         }
 
         confirm?.let { program ->
-            RemoveDialog(
-                program = program,
+            ConfirmDialog(
+                title = program.name,
+                question = stringResource(R.string.remove_question),
+                body = stringResource(R.string.remove_body),
+                confirm = stringResource(R.string.remove),
                 onCancel = { confirm = null },
-                onRemove = {
+                onConfirm = {
                     confirm = null
                     leaving = program.id
                 },
-            )
+            ) { ProgramIcon(program, 72.dp) }
         }
     }
 }
@@ -347,49 +351,3 @@ private fun MenuItem(icon: ImageVector, label: String, color: Color, onClick: ()
     }
 }
 
-@Composable
-private fun RemoveDialog(program: Program, onCancel: () -> Unit, onRemove: () -> Unit) {
-    val appear = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { appear.animateTo(1f, tween(320, easing = LunarisMotion.overshoot)) }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = appear.value.coerceIn(0f, 1f) }
-            .background(Lunaris.colors.scrim)
-            .clickable(remember { MutableInteractionSource() }, null, onClick = onCancel),
-        contentAlignment = Alignment.Center,
-    ) {
-        val shape = RoundedCornerShape(28.dp)
-        Column(
-            Modifier
-                .graphicsLayer {
-                    val s = 0.85f + 0.15f * appear.value
-                    scaleX = s
-                    scaleY = s
-                }
-                .width(400.dp)
-                .glass(shape, strong = true)
-                .clickable(remember { MutableInteractionSource() }, null) {}
-                .padding(start = 28.dp, end = 28.dp, top = 30.dp, bottom = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            ProgramIcon(program, 72.dp)
-            Spacer(Modifier.height(16.dp))
-            Text(program.name, style = LunarisType.heading, color = Color.White, textAlign = TextAlign.Center)
-            Spacer(Modifier.height(4.dp))
-            Text(stringResource(R.string.remove_question), style = LunarisType.body, color = Color(0xDBFFFFFF))
-            Spacer(Modifier.height(12.dp))
-            Text(
-                stringResource(R.string.remove_body),
-                style = LunarisType.caption.copy(lineHeight = LunarisType.caption.fontSize * 1.55f),
-                color = Lunaris.colors.textTertiary,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(24.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                PillButton(stringResource(R.string.cancel), onCancel, Modifier.weight(1f))
-                PillButton(stringResource(R.string.remove), onRemove, Modifier.weight(1f), style = ButtonStyle.Danger)
-            }
-        }
-    }
-}

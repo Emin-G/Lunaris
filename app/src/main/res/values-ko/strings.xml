@@ -134,4 +134,21 @@
     <string name="program_maximized">최대화해서 시작</string>
     <string name="program_maximized_note">프로그램 창을 화면에 꽉 차게 열어요</string>
     <string name="program_remove_note">프로그램 폴더의 파일은 그대로 남아요</string>
+    <string name="program_icon">아이콘</string>
+    <string name="program_icon_note">홈 화면에 보이는 모습이에요</string>
+    <string name="icon_picture">사진</string>
+    <string name="icon_program">프로그램 아이콘</string>
+    <string name="icon_letter">글자</string>
+    <string name="settings_drives">드라이브</string>
+    <string name="drives_program_folder">프로그램 폴더</string>
+    <string name="drives_everyone">모든 프로그램</string>
+    <string name="drives_everyone_note">모든 프로그램이 이 폴더들을 드라이브로 봐요</string>
+    <string name="drives_add">폴더 연결</string>
+    <string name="drives_whole_storage">이 저장소 전체가 프로그램에 보여요</string>
+    <string name="drives_pick_title">어떤 폴더를 드라이브로 연결할까요?</string>
+    <string name="drives_use">%1$s:로 연결</string>
+    <string name="drives_whole_title">%1$s 전체를 연결할까요?</string>
+    <string name="drives_whole_body">프로그램이 자기 파일뿐 아니라 이 저장소의 모든 파일을 보고 바꿀 수 있어요.</string>
+    <string name="drives_connect">연결</string>
+    <string name="icon_tuned">맞춤</string>
 </resources>

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +56,15 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import studio.arite.lunaris.programs.ProgramIcons
 import kotlinx.coroutines.delay
 import studio.arite.lunaris.R
 import kotlin.math.PI
@@ -68,9 +78,20 @@ enum class TileMode { Normal, Dimmed, Lifted, Hidden }
 val TileWidth = 132.dp
 val IconSize = 104.dp
 
-/** The rounded-square program icon: the program's palette with its monogram until real icons exist. */
+/**
+ * The rounded-square program icon: its own icon or a picture filling the tile, the icon Lunaris
+ * draws for a tuned program, or its monogram. [preview] shows an icon not saved yet.
+ */
 @Composable
-fun ProgramIcon(program: Program, size: Dp, modifier: Modifier = Modifier) {
+fun ProgramIcon(program: Program, size: Dp, modifier: Modifier = Modifier, preview: ImageBitmap? = null) {
+    val context = LocalContext.current
+    val name = program.icon?.takeIf { it.isNotEmpty() && !program.isTunedIcon }
+    // Keyed on the name: a new icon must replace the old one, not wait behind it.
+    val saved by produceState(name?.let(ProgramIcons::cached), name) {
+        value = name?.let { ProgramIcons.cached(it) ?: withContext(Dispatchers.IO) { ProgramIcons.load(context, it) } }
+    }
+    val image = preview ?: saved
+    val crops = preview == null && program.iconFills
     val shape = RoundedCornerShape(size * 0.29f)
     Box(
         modifier
@@ -79,8 +100,21 @@ fun ProgramIcon(program: Program, size: Dp, modifier: Modifier = Modifier) {
             .background(Brush.linearGradient(listOf(program.palette.light, program.palette.dark)), shape)
             .background(Brush.verticalGradient(0f to Color(0x38FFFFFF), 0.46f to Color.Transparent), shape),
         contentAlignment = Alignment.Center,
-    ) {
-        Text(
+    ) { IconFace(program, image, crops, size) }
+}
+
+/** What fills an icon tile: the icon or picture edge to edge, a tuned program's drawn icon, or the monogram. */
+@Composable
+fun IconFace(program: Program, image: ImageBitmap?, crops: Boolean, size: Dp) {
+    val tuned = TunedIcons.of(program.recipe).takeIf { image == null && program.isTunedIcon }
+    when {
+        tuned != null -> Icon(tuned, null, Modifier.size(size * 0.72f), tint = Color.Unspecified)
+        image != null -> Image(
+            image, null, Modifier.size(size).clip(RoundedCornerShape(size * 0.29f)),
+            contentScale = if (crops) ContentScale.Crop else ContentScale.Fit,
+            filterQuality = FilterQuality.High,
+        )
+        else -> Text(
             program.monogram,
             style = TextStyle(
                 fontSize = (size.value * 0.42f).sp,
