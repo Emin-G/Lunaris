@@ -153,4 +153,5 @@
     <string name="drives_whole_body">The program will see, and can change, every file in it, not just its own.</string>
     <string name="drives_connect">Connect</string>
     <string name="icon_tuned">Tuned</string>
+    <string name="launch_downloading">Getting what it needs · %1$d%%</string>
 </resources>

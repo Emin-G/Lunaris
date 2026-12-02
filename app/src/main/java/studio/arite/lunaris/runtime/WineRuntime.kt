@@ -50,7 +50,7 @@ object WineRuntime {
         val log = File(home, "logs/wine.log")
     }
 
-    enum class Stage { Preparing, Starting, Started, Failed }
+    enum class Stage { Preparing, Downloading, Starting, Started, Failed }
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -118,7 +118,8 @@ object WineRuntime {
      */
     fun launch(
         context: Context, programId: String, exe: File, args: List<String>, scale: Int, maximized: Boolean,
-        root: File?, drives: Map<Char, File>, onStage: (Stage) -> Unit,
+        root: File?, drives: Map<Char, File>, runtimes: List<String>,
+        onStage: (Stage) -> Unit, onProgress: (Float) -> Unit,
     ) {
         val app = context.applicationContext
         val prefix = prefixOf(app, programId)
@@ -137,7 +138,9 @@ object WineRuntime {
         worker.execute {
             try {
                 onStage(Stage.Preparing)
-                prepare(app, prefix, scale, mapped)
+                prepare(app, prefix, scale, mapped, runtimes)
+                if (MsRuntimes.missing(app, runtimes).isNotEmpty()) onStage(Stage.Downloading)
+                MsRuntimes.install(app, runtimes, prefix, onProgress)
                 onStage(Stage.Starting)
                 val process = start(app, Paths(app).wine, command, prefix, folder)
                 // Wine gives up within moments when the program can't be loaded at all. A launcher
@@ -228,10 +231,12 @@ object WineRuntime {
     }
 
     /** [drives] replace every drive but C:; null leaves them as they are. */
-    private fun prepare(context: Context, prefix: File, scale: Int, drives: Map<Char, File>? = null) {
+    private fun prepare(
+        context: Context, prefix: File, scale: Int, drives: Map<Char, File>? = null, runtimes: List<String> = emptyList(),
+    ) {
         installAssets(context, "xkb", Paths(context).xkb)
         AudioOutput.ensure(context)
-        Prefix.ensure(context, prefix, scale)
+        Prefix.ensure(context, prefix, scale, runtimes)
         drives?.let { Prefix.mapDrives(prefix, it) }
     }
 

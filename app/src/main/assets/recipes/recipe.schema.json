@@ -31,6 +31,12 @@
         "glow": { "$ref": "#/$defs/color" },
         "streaks": { "type": "array", "items": { "$ref": "#/$defs/color" }, "minItems": 3, "maxItems": 3 }
       }
+    },
+    "runtimes": {
+      "type": "array",
+      "items": { "enum": ["d3dx9_43", "d3dcompiler_43"] },
+      "uniqueItems": true,
+      "description": "Microsoft DLLs the program needs; Lunaris fetches them from Microsoft."
     }
   },
   "$defs": {

@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -77,6 +78,8 @@ import kotlin.random.Random
 @Stable
 class LaunchRequest(val program: Program, val icon: Rect, val look: Look, val recipe: String?) {
     var stage by mutableStateOf(WineRuntime.Stage.Preparing)
+    /** How much of the Microsoft runtimes the program needs has arrived, while [stage] is Downloading. */
+    var download by mutableFloatStateOf(0f)
     /** The compositor has the program's first window ready to be seen. */
     var windowReady by mutableStateOf(false)
 }
@@ -114,6 +117,7 @@ fun LaunchOverlay(request: LaunchRequest, onReveal: () -> Unit, onDone: () -> Un
     var step by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     val failed = request.stage == WineRuntime.Stage.Failed
+    val downloading = request.stage == WineRuntime.Stage.Downloading
     val seconds by produceState(0f) {
         var start = -1L
         while (true) withFrameNanos { now ->
@@ -129,7 +133,7 @@ fun LaunchOverlay(request: LaunchRequest, onReveal: () -> Unit, onDone: () -> Un
     // Each step stays up long enough to read, however quickly Wine gets there.
     LaunchedEffect(request.stage) {
         val target = when (request.stage) {
-            WineRuntime.Stage.Preparing -> 0
+            WineRuntime.Stage.Preparing, WineRuntime.Stage.Downloading -> 0
             WineRuntime.Stage.Starting -> 1
             WineRuntime.Stage.Started -> 2
             WineRuntime.Stage.Failed -> return@LaunchedEffect
@@ -152,6 +156,7 @@ fun LaunchOverlay(request: LaunchRequest, onReveal: () -> Unit, onDone: () -> Un
         when {
             !loading -> 0.08f
             fade.value < 1f -> 1f
+            downloading -> 0.08f + 0.26f * request.download
             else -> listOf(0.34f, 0.68f, 0.9f)[step]
         },
         tween(600, easing = LunarisMotion.emphasized), label = "progress",
@@ -240,7 +245,12 @@ fun LaunchOverlay(request: LaunchRequest, onReveal: () -> Unit, onDone: () -> Un
                     },
                     label = "step",
                 ) { s ->
-                    Text(stringResource(labels[s]), style = LunarisType.body, color = Color(0xBFFFFFFF))
+                    val label = if (downloading) {
+                        stringResource(R.string.launch_downloading, (request.download * 100).toInt())
+                    } else {
+                        stringResource(labels[s])
+                    }
+                    Text(label, style = LunarisType.body, color = Color(0xBFFFFFFF))
                 }
                 Box(Modifier.width(220.dp).height(4.dp).background(Color(0x29FFFFFF), CircleShape)) {
                     Box(Modifier.fillMaxWidth(progress).height(4.dp).background(Color.White, CircleShape))

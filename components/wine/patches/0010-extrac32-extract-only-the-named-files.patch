@@ -1,0 +1,41 @@
+--- a/programs/extrac32/extrac32.c	2026-12-02 21:10:01.850053230 +0900
++++ b/programs/extrac32/extrac32.c	2026-12-02 21:10:01.862097168 +0900
+@@ -33,6 +33,18 @@
+ 
+ static BOOL force_mode;
+ static BOOL show_content;
++/* Files named after the cabinet: only these are extracted, as on Windows. */
++static LPWSTR *wanted;
++static int wanted_count;
++
++static BOOL is_wanted(LPCWSTR name)
++{
++    int i;
++    if (!wanted_count) return TRUE;
++    for (i = 0; i < wanted_count; i++)
++        if (!wcsicmp(wanted[i], name)) return TRUE;
++    return FALSE;
++}
+ 
+ static void create_target_directory(LPWSTR Target)
+ {
+@@ -82,6 +94,7 @@
+             }
+             else
+             {
++                if (!is_wanted(pInfo->NameInCabinet)) return FILEOP_SKIP;
+                 lstrcpyW(pInfo->FullTargetName, (LPCWSTR)Context);
+                 lstrcatW(pInfo->FullTargetName, pInfo->NameInCabinet);
+                 /* SetupIterateCabinet() doesn't create full path to target by itself,
+@@ -312,6 +325,11 @@
+             /* Fall through */
+         case 'E':
+             /* Extract CAB archive */
++            if (!show_content)
++            {
++                wanted = argv + i;
++                wanted_count = argc - i;
++            }
+             extract(cabfile, path);
+             break;
+     }

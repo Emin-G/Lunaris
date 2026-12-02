@@ -52,17 +52,18 @@ internal object Prefix {
         Replacement("Microsoft JhengHei", "TC"),
     )
 
-    fun ensure(context: Context, prefix: File, scale: Int) {
+    /** [runtimes] are Microsoft DLLs (see MsRuntimes) the program prefers to Wine's own. */
+    fun ensure(context: Context, prefix: File, scale: Int, runtimes: List<String> = emptyList()) {
         val paths = WineRuntime.Paths(context)
         val fonts = CjkFonts.find()
         val dxvk = paths.dxvk.listFiles { f -> f.extension == "dll" }.orEmpty().sortedBy { it.name }
         val marker = File(prefix, ".lunaris")
         val applied = marker.takeIf { it.isFile }?.readLines().orEmpty()
-        val state = listOf("$VERSION", "$scale", "${fonts?.file}", "${fonts?.families}", "${dxvk.map { it.name }}")
+        val state = listOf("$VERSION", "$scale", "${fonts?.file}", "${fonts?.families}", "${dxvk.map { it.name }}", "$runtimes")
         if (applied != state) {
             if (!File(prefix, "system.reg").isFile) WineRuntime.run(context, paths.wine, listOf("wineboot", "--init"), prefix)
             fonts?.let { link(it.file, File(prefix, "drive_c/windows/Fonts")) }
-            File(prefix, "drive_c/$REG_FILE").writeBytes(registry(scale, fonts, dxvk.map { it.nameWithoutExtension }))
+            File(prefix, "drive_c/$REG_FILE").writeBytes(registry(scale, fonts, dxvk.map { it.nameWithoutExtension } + runtimes))
             WineRuntime.run(context, paths.wine, listOf("regedit", "/S", "C:\\$REG_FILE"), prefix)
             // Each session reads the system DPI once; programs still open close here.
             if (applied.getOrNull(1) != "$scale") WineRuntime.run(context, paths.server, listOf("-k"), prefix)

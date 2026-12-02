@@ -21,6 +21,8 @@ data class Recipe(
     val exeNames: List<String>,
     val palette: Palette?,
     val look: Look,
+    /** Microsoft DLLs the program needs, by name (see MsRuntimes), such as d3dx9_43. */
+    val runtimes: List<String> = emptyList(),
 )
 
 object Recipes {
@@ -58,6 +60,7 @@ object Recipes {
             exeNames = List(exe.length()) { exe.getString(it) },
             palette = palette,
             look = look,
+            runtimes = o.optJSONArray("runtimes")?.let { r -> List(r.length()) { r.getString(it) } }.orEmpty(),
         )
     }
 

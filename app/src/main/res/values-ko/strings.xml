@@ -151,4 +151,5 @@
     <string name="drives_whole_body">프로그램이 자기 파일뿐 아니라 이 저장소의 모든 파일을 보고 바꿀 수 있어요.</string>
     <string name="drives_connect">연결</string>
     <string name="icon_tuned">맞춤</string>
+    <string name="launch_downloading">필요한 구성요소 받는 중 · %1$d%%</string>
 </resources>

@@ -231,9 +231,12 @@ class MainActivity : ComponentActivity() {
         val scale = program.scale ?: DisplayScale.get(this)
         // A program's own drives win over the launcher's on the same letter.
         val drives = (LauncherSettings.drives + program.drives).associate { it.letter to File(it.path) }
-        WineRuntime.launch(this, program.id, File(program.exe), args, scale, program.maximized, program.folder?.let(::File), drives) { stage ->
-            runOnUiThread { request.stage = stage }
-        }
+        WineRuntime.launch(
+            this, program.id, File(program.exe), args, scale, program.maximized, program.folder?.let(::File), drives,
+            recipe?.runtimes.orEmpty(),
+            onStage = { stage -> runOnUiThread { request.stage = stage } },
+            onProgress = { done -> runOnUiThread { request.download = done } },
+        )
     }
 
     private fun showDisplay(program: Program) {
