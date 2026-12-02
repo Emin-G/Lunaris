@@ -82,7 +82,19 @@ object WineRuntime {
             "VK_DRIVER_FILES" to File(paths.libraries, "freedreno_icd.json").path,
             // Turnip copies frames into shared memory until the compositor takes GPU buffers.
             "MESA_VK_WSI_DEBUG" to "sw",
-        ) + AudioOutput.environment(context)
+            // Turnip's UBWC compression corrupts rendering on this tablet's Adreno (MMD every
+            // frame, other D3D9 programs now and then), until its UBWC setup is fixed.
+            "TU_DEBUG" to "noubwc",
+        ) + AudioOutput.environment(context) + debugEnvironment(paths)
+    }
+
+    // Debug builds add KEY=VALUE lines from files/debug.env, for trying driver options.
+    private fun debugEnvironment(paths: Paths): Map<String, String> {
+        val file = File(paths.home, "debug.env").takeIf { BuildConfig.DEBUG && it.isFile } ?: return emptyMap()
+        return file.readLines().mapNotNull { line ->
+            line.trim().takeIf { it.isNotEmpty() && !it.startsWith("#") }?.split('=', limit = 2)
+                ?.takeIf { it.size == 2 }?.let { it[0].trim() to it[1].trim() }
+        }.toMap()
     }
 
     /** Runs `wine args` in the shared prefix, in the background once it is set up. */
