@@ -108,15 +108,17 @@ object WineRuntime {
         val app = context.applicationContext
         val prefix = prefixOf(app, programId)
         // Windows sees the program's folder as its own drive, and nothing else of the device.
-        val folder = exe.absoluteFile.parentFile!!
-        val path = "${PROGRAM_DRIVE.uppercaseChar()}:\\${exe.name}"
+        // Wine's own programs (notepad) are run by name and need no drive.
+        val folder = exe.parentFile?.takeIf { exe.isAbsolute }
+        val drives = folder?.let { mapOf(PROGRAM_DRIVE to it) }.orEmpty()
+        val path = if (folder != null) "${PROGRAM_DRIVE.uppercaseChar()}:\\${exe.name}" else exe.path
         // `start /max` passes SW_SHOWMAXIMIZED to the program, as a maximised shortcut does; /wait
         // keeps start.exe around for as long as the program runs.
         val command = (if (maximized) listOf("start", "/wait", "/max", path) else listOf(path)) + args
         worker.execute {
             try {
                 onStage(Stage.Preparing)
-                prepare(app, prefix, scale, mapOf(PROGRAM_DRIVE to folder))
+                prepare(app, prefix, scale, drives)
                 onStage(Stage.Starting)
                 val process = start(app, Paths(app).wine, command, prefix, folder)
                 // Wine gives up within moments when the program can't be loaded at all. A launcher
