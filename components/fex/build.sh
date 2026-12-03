@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds FEX's ARM64EC emulator DLL (libarm64ecfex.dll), which Wine loads to run x86_64 code in
-# ARM64EC processes, and its unixlib (libarm64ecfex.so) for Lunaris' glibc. Same configuration as
+# Builds FEX's emulator DLLs: libarm64ecfex.dll, which Wine loads to run x86_64 code in ARM64EC
+# processes, and libwow64fex.dll for 32-bit x86 code under WoW64; and their unixlibs for Lunaris' glibc. Same configuration as
 # FEX's own Wine DLL CI. Run on Linux (WSL is fine).
 # Needs: git cmake ninja-build python3 g++-aarch64-linux-gnu, llvm-mingw and ../glibc/build.sh output.
 set -euo pipefail
@@ -44,3 +44,12 @@ cmake -S "$src" -B "$build/arm64ec" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DTUNE_ARCH=generic -DTUNE_CPU=none -DRANGES_NATIVE=OFF
 cmake --build "$build/arm64ec"
 DESTDIR="$out" cmake --install "$build/arm64ec"
+
+# The same for 32-bit x86 programs, which WoW64 runs in plain ARM64 processes.
+cmake -S "$src" -B "$build/wow64" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE="$src/Data/CMake/toolchain_mingw.cmake" -DMINGW_TRIPLE=aarch64-w64-mingw32 \
+    -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=/usr/lib/wine/aarch64-windows \
+    -DENABLE_LTO=False -DENABLE_ASSERTIONS=False -DENABLE_JEMALLOC_GLIBC_ALLOC=False -DBUILD_TESTING=False \
+    -DTUNE_ARCH=generic -DTUNE_CPU=none -DRANGES_NATIVE=OFF
+cmake --build "$build/wow64"
+DESTDIR="$out" cmake --install "$build/wow64"

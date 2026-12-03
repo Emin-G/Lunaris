@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Cross-builds ARM64 Wine (aarch64 + arm64ec PE) against Lunaris' glibc. Run on Linux (WSL is fine).
+# Cross-builds ARM64 Wine (aarch64 + arm64ec PE, and i386 PE for 32-bit programs under WoW64)
+# against Lunaris' glibc. Run on Linux (WSL is fine).
 # Needs: gcc gcc-aarch64-linux-gnu make flex bison pkgconf, llvm-mingw, and the output of
 # ../glibc/build.sh, ../wayland/build.sh, ../freetype/build.sh, ../gpu/build.sh and ../pulseaudio/build.sh.
 set -euo pipefail
@@ -61,7 +62,7 @@ cd "$build"
 "$src/configure" \
     --host=aarch64-linux-gnu \
     --with-wine-tools="$tools" \
-    --enable-archs=arm64ec,aarch64 \
+    --enable-archs=arm64ec,aarch64,i386 \
     --prefix=/ \
     --disable-tests \
     --with-freetype \

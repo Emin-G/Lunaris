@@ -1,0 +1,16 @@
+--- a/dlls/kernelbase/process.c
++++ b/dlls/kernelbase/process.c
+@@ -1046,7 +1046,12 @@
+  */
+ BOOL WINAPI DECLSPEC_HOTPATCH IsWow64Process2( HANDLE process, USHORT *machine, USHORT *native_machine )
+ {
+-    return set_ntstatus( RtlWow64GetProcessMachines( process, machine, native_machine ));
++    if (!set_ntstatus( RtlWow64GetProcessMachines( process, machine, native_machine ))) return FALSE;
++    /* As GetNativeSystemInfo does, 32-bit x86 programs see the x64 Windows they expect: x64 programs
++     * run here too. Installers for x64 programs check this before anything else. */
++    if (is_wow64 && native_machine && *native_machine == IMAGE_FILE_MACHINE_ARM64)
++        *native_machine = IMAGE_FILE_MACHINE_AMD64;
++    return TRUE;
+ }
+ 
+ 
