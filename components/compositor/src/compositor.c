@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <wayland-server.h>
 
+#include "lunaris-foreign-v1-server-protocol.h"
 #include "text-input-unstable-v3-server-protocol.h"
 #include "viewporter-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
@@ -52,6 +53,11 @@ struct surface {
     struct wl_list child_link;
 
     struct window *window;
+
+    uint32_t hwnd;               // the Win32 window it shows, unique within its client's prefix
+    struct wl_resource *foreign; // shown inside a window of another client of the same prefix
+    uint32_t foreign_parent;
+    int32_t foreign_x, foreign_y;
 };
 
 struct window {
@@ -154,6 +160,7 @@ static struct {
             .keymap_fd = -1 };
 
 static void set_key_focus(struct surface *s);
+static const char *client_prefix(struct wl_client *client);
 static void report_text_input(void);
 
 static uint32_t now_ms(void)
@@ -217,6 +224,22 @@ static inline int32_t clamp(int32_t v, int32_t lo, int32_t hi)
     return v < lo ? lo : v > hi ? hi : v;
 }
 
+static void draw_surface(const struct surface *s, int32_t x, int32_t y);
+
+// Children of this window drawn by other processes, such as a web view: above the window's own
+// contents, below its subsurfaces.
+static void draw_foreign(const struct surface *parent, int32_t x, int32_t y)
+{
+    const char *prefix = NULL;
+    const struct surface *f;
+    wl_list_for_each(f, &comp.surfaces, link) {
+        if (!f->foreign || f->foreign_parent != parent->hwnd || f == parent) continue;
+        if (!prefix) prefix = client_prefix(wl_resource_get_client(parent->resource));
+        if (strcmp(client_prefix(wl_resource_get_client(f->resource)), prefix)) continue;
+        draw_surface(f, x + f->foreign_x, y + f->foreign_y);
+    }
+}
+
 static void draw_surface(const struct surface *s, int32_t x, int32_t y)
 {
     if (!s->tex.id) return;
@@ -230,6 +253,7 @@ static void draw_surface(const struct surface *s, int32_t x, int32_t y)
     }
     surface_size(s, &dw, &dh);
     renderer_draw(&s->tex, sx, sy, sw, sh, x, y, dw, dh);
+    if (s->hwnd) draw_foreign(s, x, y);
 
     const struct surface *c;
     wl_list_for_each(c, &s->children, child_link) draw_surface(c, x + c->x, y + c->y);
@@ -618,6 +642,7 @@ static void surface_free(struct wl_resource *r)
     }
     if (s->viewport) wl_resource_set_user_data(s->viewport, NULL);
     if (s->subsurface) wl_resource_set_user_data(s->subsurface, NULL);
+    if (s->foreign) wl_resource_set_user_data(s->foreign, NULL);
     set_buffer(s, NULL);
     destroy_frames(&s->pending_frames);
     destroy_frames(&s->frames);
@@ -669,6 +694,69 @@ static void bind_compositor(struct wl_client *client, void *data, uint32_t versi
         return;
     }
     wl_resource_set_implementation(r, &compositor_impl, NULL, NULL);
+}
+
+/* lunaris_foreign_v1 */
+
+static void foreign_child_set_position(struct wl_client *client, struct wl_resource *r, int32_t x, int32_t y)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    if (!s) return;
+    s->foreign_x = x;
+    s->foreign_y = y;
+    schedule_repaint();
+}
+
+static const struct lunaris_foreign_child_v1_interface foreign_child_impl = {
+    .destroy = destroy_resource,
+    .set_position = foreign_child_set_position,
+};
+
+static void foreign_child_free(struct wl_resource *r)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    if (!s) return;
+    s->foreign = NULL;
+    schedule_repaint();
+}
+
+static void foreign_set_window(struct wl_client *client, struct wl_resource *r, struct wl_resource *surface,
+                               uint32_t window)
+{
+    struct surface *s = wl_resource_get_user_data(surface);
+    s->hwnd = window;
+}
+
+static void foreign_get_child(struct wl_client *client, struct wl_resource *r, uint32_t id,
+                              struct wl_resource *surface, uint32_t parent)
+{
+    struct surface *s = wl_resource_get_user_data(surface);
+    struct wl_resource *res = wl_resource_create(client, &lunaris_foreign_child_v1_interface, 1, id);
+    if (!res) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    if (s->foreign) wl_resource_set_user_data(s->foreign, NULL);
+    s->foreign = res;
+    s->foreign_parent = parent;
+    s->foreign_x = s->foreign_y = 0;
+    wl_resource_set_implementation(res, &foreign_child_impl, s, foreign_child_free);
+}
+
+static const struct lunaris_foreign_v1_interface foreign_impl = {
+    .destroy = destroy_resource,
+    .set_window = foreign_set_window,
+    .get_child = foreign_get_child,
+};
+
+static void bind_foreign(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+{
+    struct wl_resource *r = wl_resource_create(client, &lunaris_foreign_v1_interface, 1, id);
+    if (!r) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(r, &foreign_impl, NULL, NULL);
 }
 
 /* wl_subcompositor */
@@ -1620,6 +1708,7 @@ bool lunaris_compositor_start(const char *socket_path, int32_t width, int32_t he
     wl_global_create(display, &wl_output_interface, 2, NULL, bind_output);
     wl_global_create(display, &wl_seat_interface, 5, NULL, bind_seat);
     wl_global_create(display, &zwp_text_input_manager_v3_interface, 1, NULL, bind_text_input_manager);
+    wl_global_create(display, &lunaris_foreign_v1_interface, 1, NULL, bind_foreign);
 
     comp.wake_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     wl_event_loop_add_fd(comp.loop, comp.wake_fd, WL_EVENT_READABLE, handle_wake, NULL);

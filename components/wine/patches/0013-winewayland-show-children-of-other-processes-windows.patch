@@ -1,0 +1,209 @@
+--- a/dlls/winewayland.drv/Makefile.in
++++ b/dlls/winewayland.drv/Makefile.in
+@@ -13,6 +13,7 @@
+ 	display.c \
+ 	dllmain.c \
+ 	fractional-scale-v1.xml \
++	lunaris-foreign-v1.xml \
+ 	opengl.c \
+ 	pointer-constraints-unstable-v1.xml \
+ 	pointer-warp-v1.xml \
+--- a/dlls/winewayland.drv/lunaris-foreign-v1.xml
++++ b/dlls/winewayland.drv/lunaris-foreign-v1.xml
+@@ -0,0 +1,46 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="lunaris_foreign_v1">
++  <copyright>
++    SPDX-License-Identifier: GPL-3.0-or-later
++  </copyright>
++
++  <interface name="lunaris_foreign_v1" version="1">
++    <description summary="windows drawn into windows of other processes">
++      Windows can hold child windows of other processes, such as a web view whose browser runs
++      apart from the program showing it. Wayland ties subsurfaces to one client, so the compositor
++      matches such children to their parent by the window handle both processes share.
++    </description>
++
++    <request name="destroy" type="destructor"/>
++
++    <request name="set_window">
++      <description summary="name the window a surface shows">
++        Window handles are unique within one Wine prefix.
++      </description>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="window" type="uint"/>
++    </request>
++
++    <request name="get_child">
++      <description summary="show a surface inside a window of another process">
++        The surface is drawn right above the surface showing the parent window, below that
++        surface's own subsurfaces, and takes no input: the parent window gets it.
++      </description>
++      <arg name="id" type="new_id" interface="lunaris_foreign_child_v1"/>
++      <arg name="surface" type="object" interface="wl_surface"/>
++      <arg name="parent" type="uint"/>
++    </request>
++  </interface>
++
++  <interface name="lunaris_foreign_child_v1" version="1">
++    <request name="destroy" type="destructor"/>
++
++    <request name="set_position">
++      <description summary="place the child relative to its parent's surface">
++        Takes effect at once.
++      </description>
++      <arg name="x" type="int"/>
++      <arg name="y" type="int"/>
++    </request>
++  </interface>
++</protocol>
+--- a/dlls/winewayland.drv/wayland.c
++++ b/dlls/winewayland.drv/wayland.c
+@@ -189,6 +189,11 @@
+         process_wayland.wl_data_device_manager =
+             wl_registry_bind(registry, id, &wl_data_device_manager_interface, 2);
+     }
++    else if (strcmp(interface, "lunaris_foreign_v1") == 0)
++    {
++        process_wayland.lunaris_foreign_v1 =
++            wl_registry_bind(registry, id, &lunaris_foreign_v1_interface, 1);
++    }
+     else if (strcmp(interface, "xdg_toplevel_icon_manager_v1") == 0)
+     {
+         process_wayland.xdg_toplevel_icon_manager_v1 =
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -25,6 +25,7 @@
+ #include "config.h"
+ 
+ #include <assert.h>
++#include <limits.h>
+ #include <stdlib.h>
+ #include <unistd.h>
+ 
+@@ -292,6 +293,9 @@
+         goto err;
+     }
+     wl_surface_set_user_data(surface->wl_surface, hwnd);
++    if (process_wayland.lunaris_foreign_v1)
++        lunaris_foreign_v1_set_window(process_wayland.lunaris_foreign_v1, surface->wl_surface,
++                                      HandleToULong(hwnd));
+ 
+     surface->wp_viewport =
+         wp_viewporter_get_viewport(process_wayland.wp_viewporter,
+@@ -1256,6 +1260,8 @@
+         wp_viewport_destroy(surface->wp_viewport);
+     if (surface->wl_subsurface)
+         wl_subsurface_destroy(surface->wl_subsurface);
++    if (surface->foreign)
++        lunaris_foreign_child_v1_destroy(surface->foreign);
+     if (surface->wl_surface)
+         wl_surface_destroy(surface->wl_surface);
+ }
+@@ -1296,7 +1302,8 @@
+     struct wayland_surface *wayland_surface;
+     struct wayland_win_data *data;
+ 
+-    if (!(data = wayland_win_data_get(toplevel))) return;
++    /* The toplevel may belong to another process, see wayland_client_surface_attach. */
++    if (!(data = wayland_win_data_get(toplevel))) goto done;
+ 
+     if ((wayland_surface = data->wayland_surface))
+     {
+@@ -1314,6 +1321,7 @@
+ 
+     wayland_win_data_release(data);
+ 
++done:
+     set_client_surface(hwnd, surface);
+ }
+ 
+@@ -1414,10 +1422,40 @@
+     return NULL;
+ }
+ 
++/* A child of another process' window, such as a web view drawn by its browser: Wayland can't
++ * make a subsurface of another client's surface, the compositor places it by window handle. */
++static void wayland_client_surface_attach_foreign(struct wayland_client_surface *client, HWND toplevel,
++                                                  const RECT *rect)
++{
++    if (client->toplevel != toplevel)
++    {
++        wayland_client_surface_attach(client, NULL, NULL);
++        client->foreign = lunaris_foreign_v1_get_child(process_wayland.lunaris_foreign_v1, client->wl_surface,
++                                                       HandleToULong(toplevel));
++        if (!client->foreign) return;
++        client->foreign_pos.x = client->foreign_pos.y = INT_MIN;
++        client->toplevel = toplevel;
++    }
++
++    if (client->foreign_pos.x != rect->left || client->foreign_pos.y != rect->top)
++    {
++        lunaris_foreign_child_v1_set_position(client->foreign, rect->left, rect->top);
++        client->foreign_pos.x = rect->left;
++        client->foreign_pos.y = rect->top;
++    }
++    if (rect->left != rect->right && rect->top != rect->bottom)
++        wp_viewport_set_destination(client->wp_viewport, rect->right - rect->left, rect->bottom - rect->top);
++    else
++        wp_viewport_set_destination(client->wp_viewport, 1, 1);
++    client->rect = *rect;
++    wl_display_flush(process_wayland.wl_display);
++}
++
+ void wayland_client_surface_attach(struct wayland_client_surface *client, HWND toplevel, const RECT *rect)
+ {
+     struct wayland_win_data *toplevel_data;
+     struct wayland_surface *surface;
++    DWORD pid;
+ 
+     if (!toplevel)
+     {
+@@ -1426,11 +1464,20 @@
+             wl_subsurface_destroy(client->wl_subsurface);
+             client->wl_subsurface = NULL;
+         }
++        if (client->foreign)
++        {
++            lunaris_foreign_child_v1_destroy(client->foreign);
++            client->foreign = NULL;
++        }
+ 
+         client->toplevel = 0;
+         return;
+     }
+ 
++    if (process_wayland.lunaris_foreign_v1 && NtUserGetWindowThread(toplevel, &pid) &&
++        pid != GetCurrentProcessId())
++        return wayland_client_surface_attach_foreign(client, toplevel, rect);
++
+     if (!(toplevel_data = wayland_win_data_get(toplevel)) || !(surface = toplevel_data->wayland_surface))
+     {
+         if (toplevel_data) wayland_win_data_release(toplevel_data);
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -42,6 +42,7 @@
+ #include "alpha-modifier-v1-client-protocol.h"
+ #include "fractional-scale-v1-client-protocol.h"
+ #include "color-management-v1-client-protocol.h"
++#include "lunaris-foreign-v1-client-protocol.h"
+ 
+ #include "windef.h"
+ #include "winbase.h"
+@@ -183,6 +184,7 @@
+     struct zwlr_data_control_manager_v1 *zwlr_data_control_manager_v1;
+     struct wl_data_device_manager *wl_data_device_manager;
+     struct xdg_toplevel_icon_manager_v1 *xdg_toplevel_icon_manager_v1;
++    struct lunaris_foreign_v1 *lunaris_foreign_v1;
+     struct wp_cursor_shape_manager_v1 *wp_cursor_shape_manager_v1;
+     struct wp_pointer_warp_v1 *wp_pointer_warp_v1;
+     struct wp_alpha_modifier_v1 *wp_alpha_modifier_v1;
+@@ -257,6 +259,8 @@
+     RECT rect;
+     struct wl_surface *wl_surface;
+     struct wl_subsurface *wl_subsurface;
++    struct lunaris_foreign_child_v1 *foreign; /* when the toplevel is another process' */
++    POINT foreign_pos;
+     struct wp_viewport *wp_viewport;
+     struct wp_color_management_surface_v1 *color_management;
+ };

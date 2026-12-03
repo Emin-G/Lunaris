@@ -29,6 +29,7 @@ add_library(lunaris_compositor SHARED
     src/compositor.c
     src/jni.c
     src/renderer.c
+    ${third_party}/wayland-protocols/lunaris-foreign-v1-protocol.c
     ${third_party}/wayland-protocols/text-input-unstable-v3-protocol.c
     ${third_party}/wayland-protocols/viewporter-protocol.c
     ${third_party}/wayland-protocols/xdg-shell-protocol.c)

@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="lunaris_foreign_v1">
+  <copyright>
+    SPDX-License-Identifier: GPL-3.0-or-later
+  </copyright>
+
+  <interface name="lunaris_foreign_v1" version="1">
+    <description summary="windows drawn into windows of other processes">
+      Windows can hold child windows of other processes, such as a web view whose browser runs
+      apart from the program showing it. Wayland ties subsurfaces to one client, so the compositor
+      matches such children to their parent by the window handle both processes share.
+    </description>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="set_window">
+      <description summary="name the window a surface shows">
+        Window handles are unique within one Wine prefix.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="window" type="uint"/>
+    </request>
+
+    <request name="get_child">
+      <description summary="show a surface inside a window of another process">
+        The surface is drawn right above the surface showing the parent window, below that
+        surface's own subsurfaces, and takes no input: the parent window gets it.
+      </description>
+      <arg name="id" type="new_id" interface="lunaris_foreign_child_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="parent" type="uint"/>
+    </request>
+  </interface>
+
+  <interface name="lunaris_foreign_child_v1" version="1">
+    <request name="destroy" type="destructor"/>
+
+    <request name="set_position">
+      <description summary="place the child relative to its parent's surface">
+        Takes effect at once.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </request>
+  </interface>
+</protocol>

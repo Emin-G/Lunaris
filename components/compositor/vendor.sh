@@ -75,3 +75,9 @@ for p in "${protocols[@]}"; do
     "$scanner" -s private-code "$wine/$p.xml" "$proto/$p-protocol.c"
     "$scanner" -s server-header "$wine/$p.xml" "$proto/$p-server-protocol.h"
 done
+# Lunaris' own, which its Wine patches speak too.
+for xml in "$here"/protocol/*.xml; do
+    p="$(basename "$xml" .xml)"
+    "$scanner" -s private-code "$xml" "$proto/$p-protocol.c"
+    "$scanner" -s server-header "$xml" "$proto/$p-server-protocol.h"
+done
