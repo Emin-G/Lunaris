@@ -61,6 +61,7 @@ object WineRuntime {
 
     fun environment(context: Context, prefix: File = Paths(context).prefix): Map<String, String> {
         val paths = Paths(context)
+        Dns.watch(context)
         val socket = Compositor.socket(context)
         return mapOf(
             "HOME" to paths.home.path,
@@ -72,6 +73,7 @@ object WineRuntime {
             "WINESERVER" to paths.server.path,
             "WINEPREFIX" to prefix.path,
             "WINEDLLPATH" to paths.dlls.path,
+            "LUNARIS_RESOLV_CONF" to Dns.conf(context).path,
             // Debug builds take Wine debug channels from files/winedebug.
             "WINEDEBUG" to (File(paths.home, "winedebug").takeIf { BuildConfig.DEBUG && it.isFile }?.readText()?.trim() ?: "-all"),
             // No Mono or Gecko: Wine would offer to download them.
@@ -123,14 +125,20 @@ object WineRuntime {
     ) {
         val app = context.applicationContext
         val prefix = prefixOf(app, programId)
-        // Wine's own programs (notepad) are run by name and need no drive.
+        // Wine's own programs (notepad) are run by name and need no drive; installed ones live on C:.
         val folder = exe.parentFile?.takeIf { exe.isAbsolute }
-        val top = root?.takeIf { folder != null && exe.path.startsWith(it.path + "/") } ?: folder
-        val mapped = top?.let { drives.filterKeys { it != 'c' && it != PROGRAM_DRIVE } + (PROGRAM_DRIVE to it) }.orEmpty()
-        val path = if (top != null) {
-            "${PROGRAM_DRIVE.uppercaseChar()}:\\" + exe.path.removePrefix(top.path + "/").replace('/', '\\')
-        } else {
-            exe.path
+        val cDrive = File(prefix, "drive_c")
+        val installed = exe.path.startsWith(cDrive.path + "/")
+        val top = if (installed) null else root?.takeIf { folder != null && exe.path.startsWith(it.path + "/") } ?: folder
+        val mapped = when {
+            installed -> drives.filterKeys { it != 'c' }
+            top != null -> drives.filterKeys { it != 'c' && it != PROGRAM_DRIVE } + (PROGRAM_DRIVE to top)
+            else -> emptyMap()
+        }
+        val path = when {
+            installed -> "C:\\" + exe.path.removePrefix(cDrive.path + "/").replace('/', '\\')
+            top != null -> "${PROGRAM_DRIVE.uppercaseChar()}:\\" + exe.path.removePrefix(top.path + "/").replace('/', '\\')
+            else -> exe.path
         }
         // `start /max` passes SW_SHOWMAXIMIZED to the program, as a maximised shortcut does; /wait
         // keeps start.exe around for as long as the program runs.
@@ -214,19 +222,20 @@ object WineRuntime {
         }
     }
 
-    internal fun run(context: Context, program: File, args: List<String>, prefix: File): Int =
-        start(context, program, args, prefix).waitFor()
+    internal fun run(context: Context, program: File, args: List<String>, prefix: File, extra: Map<String, String> = emptyMap()): Int =
+        start(context, program, args, prefix, extra = extra).waitFor()
 
-    internal fun start(context: Context, program: File, args: List<String>, prefix: File, directory: File? = null): Process {
+    internal fun start(context: Context, program: File, args: List<String>, prefix: File, directory: File? = null, extra: Map<String, String> = emptyMap()): Process {
         val paths = Paths(context)
         paths.log.parentFile?.mkdirs()
         if (paths.log.length() > LOG_LIMIT) paths.log.delete()
-        Log.i(TAG, "starting ${program.name} $args in ${prefix.name}")
+        // Links can carry sign-in codes: their queries stay out of the log.
+        Log.i(TAG, "starting ${program.name} ${args.map { if ("://" in it) it.substringBefore('?') else it }} in ${prefix.name}")
         return ProcessBuilder(listOf(paths.loader.path, "--library-path", paths.libraryPath, program.path) + args)
             .directory(directory?.takeIf { it.isDirectory } ?: paths.home)
             .redirectErrorStream(true)
             .redirectOutput(ProcessBuilder.Redirect.appendTo(paths.log))
-            .apply { environment().putAll(environment(context, prefix)) }
+            .apply { environment().putAll(environment(context, prefix)); environment().putAll(extra) }
             .start()
     }
 

@@ -8,13 +8,27 @@ import java.util.Locale
 /** Brings the Wine prefix in line with Lunaris' settings: x86 emulation, DXVK, fonts and display scale. */
 internal object Prefix {
     /** Bump when what [registry] writes changes. */
-    private const val VERSION = 3
+    private const val VERSION = 8
 
     /** FEX's emulator DLL, which ARM64EC processes use for x86_64 code instead of Windows' xtajit64. */
     private const val X64_EMULATOR = "libarm64ecfex.dll"
+
+    /** FEX's emulator DLL for 32-bit x86 programs, which WoW64 runs in plain ARM64 processes. */
+    private const val X86_EMULATOR = "libwow64fex.dll"
     private const val REG_FILE = "lunaris.reg"
 
-    private const val SYSTEM_LINK = "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink"
+    private val FONT_KEYS = listOf(
+        "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts",
+        "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Fonts",
+    )
+
+    /** Wine's own TrueType fonts, by the names Wine registers them under. */
+    private val WINE_FONTS = mapOf(
+        "tahoma.ttf" to "Tahoma", "tahomabd.ttf" to "Tahoma Bold", "marlett.ttf" to "Marlett",
+        "symbol.ttf" to "Symbol", "webdings.ttf" to "Webdings", "wingding.ttf" to "Wingdings",
+    )
+
+    private const val SYSTEM_LINK ="HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink"
     private const val REPLACEMENTS = "HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements"
 
     /** Fonts that fall back to the CJK font for characters they lack. */
@@ -59,21 +73,44 @@ internal object Prefix {
         val dxvk = paths.dxvk.listFiles { f -> f.extension == "dll" }.orEmpty().sortedBy { it.name }
         val marker = File(prefix, ".lunaris")
         val applied = marker.takeIf { it.isFile }?.readLines().orEmpty()
-        val state = listOf("$VERSION", "$scale", "${fonts?.file}", "${fonts?.families}", "${dxvk.map { it.name }}", "$runtimes")
+        val wine = wineBuild(paths)
+        val state = listOf("$VERSION", "$scale", "${fonts?.file}", "${fonts?.families}", "${dxvk.map { it.name }}", "$runtimes", wine)
         if (applied != state) {
-            if (!File(prefix, "system.reg").isFile) WineRuntime.run(context, paths.wine, listOf("wineboot", "--init"), prefix)
-            fonts?.let { link(it.file, File(prefix, "drive_c/windows/Fonts")) }
-            File(prefix, "drive_c/$REG_FILE").writeBytes(registry(scale, fonts, dxvk.map { it.nameWithoutExtension } + runtimes))
+            val fresh = !File(prefix, "system.reg").isFile
+            if (fresh) WineRuntime.run(context, paths.wine, listOf("wineboot", "--init"), prefix)
+            linkDlls(paths, prefix, dxvk)
+            // Fonts sit in C:\windows\Fonts, registered by file name as on Windows: Wine's own paths
+            // mean nothing to web views, which then find no font at all.
+            val fontDir = File(prefix, "drive_c/windows/Fonts")
+            val wineFonts = WINE_FONTS.keys.map { File(paths.dlls, "../../share/wine/fonts/$it").canonicalFile }.filter { it.isFile }
+            wineFonts.forEach { link(it, fontDir) }
+            fonts?.let { link(it.file, fontDir) }
+            val registered = wineFonts.associate { WINE_FONTS.getValue(it.name) to it.name } +
+                listOfNotNull(fonts?.let { it.families.first() to it.file.name })
+            File(prefix, "drive_c/$REG_FILE").writeBytes(
+                registry(scale, fonts, registered, dxvk.map { it.nameWithoutExtension } + runtimes, Links.browser(context)),
+            )
             WineRuntime.run(context, paths.wine, listOf("regedit", "/S", "C:\\$REG_FILE"), prefix)
+            // 32-bit system files install once the x86 emulator is in place, and only in bootstrap
+            // mode, as when Wine starts a prefix. A different Wine brings its own system files too.
+            if (fresh || applied.getOrNull(6) != wine || applied.firstOrNull() != "$VERSION") {
+                WineRuntime.run(context, paths.server, listOf("-k"), prefix)
+                WineRuntime.run(context, paths.wine, listOf("wineboot", "-u"), prefix, mapOf("WINEBOOTSTRAPMODE" to "1"))
+            }
             // Each session reads the system DPI once; programs still open close here.
             if (applied.getOrNull(1) != "$scale") WineRuntime.run(context, paths.server, listOf("-k"), prefix)
             marker.writeText(state.joinToString("\n"))
         }
-        // The emulator and DXVK load from system32 as native DLLs: Wine's own DLL directory is for
-        // its builtin DLLs only. DXVK's are ARM64X, serving ARM64 and ARM64EC processes alike.
+        linkDlls(paths, prefix, dxvk)
+    }
+
+    /**
+     * The emulators and DXVK load from system32 as native DLLs: Wine's own DLL directory is for its
+     * builtin DLLs only. DXVK's are ARM64X, serving ARM64 and ARM64EC processes alike.
+     */
+    private fun linkDlls(paths: WineRuntime.Paths, prefix: File, dxvk: List<File>) {
         val system32 = File(prefix, "drive_c/windows/system32")
-        val emulator = File(paths.dlls, "aarch64-windows/$X64_EMULATOR")
-        if (emulator.isFile) link(emulator, system32)
+        listOf(X64_EMULATOR, X86_EMULATOR).map { File(paths.dlls, "aarch64-windows/$it") }.filter { it.isFile }.forEach { link(it, system32) }
         dxvk.forEach { link(it, system32) }
     }
 
@@ -97,6 +134,15 @@ internal object Prefix {
         }
     }
 
+    /**
+     * Tells Wine builds apart, until components carry versions: its core library changes with every
+     * build, and the i386 directory says whether it runs 32-bit programs.
+     */
+    private fun wineBuild(paths: WineRuntime.Paths): String {
+        val ntdll = File(paths.dlls, "aarch64-unix/ntdll.so")
+        return "wine ${ntdll.length()} ${File(paths.dlls, "i386-windows").isDirectory}"
+    }
+
     private fun link(file: File, dir: File) {
         dir.mkdirs()
         val link = File(dir, file.name)
@@ -105,18 +151,28 @@ internal object Prefix {
         Os.symlink(file.path, link.path)
     }
 
-    private fun registry(scale: Int, fonts: CjkFonts?, nativeDlls: List<String>): ByteArray {
+    private fun registry(
+        scale: Int, fonts: CjkFonts?, fontFiles: Map<String, String>, nativeDlls: List<String>, browser: String,
+    ): ByteArray {
         val dpi = 96 * scale / 100
         val text = buildString {
             append("Windows Registry Editor Version 5.00\n")
             key("HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Wow64\\amd64")
             append("@=\"$X64_EMULATOR\"\n")
+            key("HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Wow64\\x86")
+            append("@=\"$X86_EMULATOR\"\n")
             key("HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides")
             nativeDlls.forEach { string(it, "native,builtin") }
+            key("HKEY_CURRENT_USER\\Software\\Wine\\WineBrowser")
+            string("Browsers", browser)
             key("HKEY_CURRENT_USER\\Control Panel\\Desktop")
             dword("LogPixels", dpi)
             key("HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Hardware Profiles\\Current\\Software\\Fonts")
             dword("LogPixels", dpi)
+            FONT_KEYS.forEach { fontKey ->
+                key(fontKey)
+                fontFiles.forEach { (name, file) -> string("$name (TrueType)", file) }
+            }
             if (fonts != null) {
                 key(SYSTEM_LINK)
                 LINKED.forEach { name -> multiString(name, fonts.families.map { "${fonts.file.name},$it" }) }

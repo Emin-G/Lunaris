@@ -1,0 +1,42 @@
+--- a/resolv/resolv_conf.h
++++ b/resolv/resolv_conf.h
+@@ -22,6 +22,17 @@
+ #include <netinet/in.h>
+ #include <stdbool.h>
+ #include <stddef.h>
++#include <stdlib.h>
++#include <resolv.h>
++
++/* Android has no /etc/resolv.conf: Lunaris writes the network's own and
++   names it in LUNARIS_RESOLV_CONF.  */
++static inline const char *
++__resolv_conf_path (void)
++{
++  const char *path = getenv ("LUNARIS_RESOLV_CONF");
++  return path != NULL && path[0] != '\0' ? path : _PATH_RESCONF;
++}
+ 
+ /* This type corresponds to members of the _res.sort_list array.  */
+ struct resolv_sortlist_entry
+--- a/resolv/resolv_conf.c
++++ b/resolv/resolv_conf.c
+@@ -124,7 +124,7 @@
+ __resolv_conf_get_current (void)
+ {
+   struct file_change_detection initial;
+-  if (!__file_change_detection_for_path (&initial, _PATH_RESCONF))
++  if (!__file_change_detection_for_path (&initial, __resolv_conf_path ()))
+     return NULL;
+ 
+   struct resolv_conf_global *global_copy = get_locked_global ();
+--- a/resolv/res_init.c
++++ b/resolv/res_init.c
+@@ -556,7 +556,7 @@
+   /* Ensure that /etc/host.conf has been loaded (once).  */
+   _res_hconf_init ();
+ 
+-  FILE *fp = fopen (_PATH_RESCONF, "rce");
++  FILE *fp = fopen (__resolv_conf_path (), "rce");
+   if (fp == NULL)
+     switch (errno)
+       {
