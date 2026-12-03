@@ -1,0 +1,12 @@
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -6161,7 +6161,8 @@
+             {
+                 const unixlib_module_t *handle = addr;
+ 
+-                if (!dlclose( (void *)(UINT_PTR)*handle )) return STATUS_SUCCESS;
++                /* dlclose( NULL ) crashes with the dynamic loader's lock held. */
++                if (*handle && !dlclose( (void *)(UINT_PTR)*handle )) return STATUS_SUCCESS;
+             }
+             return STATUS_INVALID_HANDLE;
+ 
