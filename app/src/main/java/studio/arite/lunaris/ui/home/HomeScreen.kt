@@ -91,6 +91,8 @@ fun HomeScreen(
     receded: Boolean = false,
     /** A window is open over the home screen. */
     covered: Boolean = false,
+    /** An installer running, shown after the programs until what it installs is added. */
+    installer: Program? = null,
 ) {
     var menu by remember { mutableStateOf<MenuTarget?>(null) }
     var confirm by remember { mutableStateOf<Program?>(null) }
@@ -150,7 +152,7 @@ fun HomeScreen(
             }
             val gridTop = 150.dp + 114.dp * clockShown
 
-            val programs = Programs.all
+            val programs = Programs.all + listOfNotNull(installer)
             if (programs.isEmpty()) {
                 Column(
                     Modifier.fillMaxWidth().padding(top = 340.dp),
@@ -186,7 +188,7 @@ fun HomeScreen(
                                         glint = glint == program.id,
                                         onIconBounds = { onIconBounds(program.id, it) },
                                         onLaunch = { onLaunch(program, it) },
-                                        onMenu = { menu = MenuTarget(program, it) },
+                                        onMenu = { if (program != installer) menu = MenuTarget(program, it) },
                                         onGone = {
                                             Programs.remove(program.id)
                                             onRemoved(program)

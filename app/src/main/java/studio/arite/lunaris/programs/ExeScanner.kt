@@ -14,6 +14,31 @@ object ExeScanner {
     /** Installers, updaters and helpers ship next to the main program but are rarely what users want. */
     private val helper = Regex("unins|setup|install|update|crash|report|helper|vcredist|dxsetup|redist", RegexOption.IGNORE_CASE)
 
+    /** Folders Wine itself fills in Program Files, with stand-ins rather than anything installed. */
+    private val wineOwn = setOf("common files", "internet explorer", "windows media player", "windows nt")
+
+    /** Programs an installer put into the Wine prefix [prefix], most likely main program first. */
+    fun scanInstalled(context: Context, prefix: File): List<Found> {
+        val drive = File(prefix, "drive_c")
+        val roots = listOf(File(drive, "Program Files"), File(drive, "Program Files (x86)")) +
+            File(drive, "users").listFiles().orEmpty().map { File(it, "AppData/Local/Programs") }
+        return roots.filter { it.isDirectory }
+            .flatMap { root -> root.listFiles().orEmpty().filter { it.isDirectory && it.name.lowercase() !in wineOwn } }
+            .flatMap { scan(context, it) }
+            .sortedWith(compareBy<Found> { it.recipe == null }.thenBy { helper.containsMatchIn(it.file.name) }.thenBy { it.depth })
+    }
+
+    /** The folder an installer made for [file], which names the program better than its exe does. */
+    fun installedName(file: File): String? {
+        var dir = file.parentFile
+        while (dir?.parentFile != null) {
+            val parent = dir.parentFile!!.name.lowercase()
+            if (parent == "program files" || parent == "program files (x86)" || parent == "programs") return dir.name
+            dir = dir.parentFile
+        }
+        return null
+    }
+
     fun scan(context: Context, root: File): List<Found> {
         val found = mutableListOf<Found>()
         val queue = ArrayDeque(listOf(root to 0))

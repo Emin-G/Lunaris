@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,9 +42,20 @@ import java.io.File
 
 private class Folder(val dir: File, val folders: Int, val files: Int)
 
-/** Browses the folders of shared storage; [dir] null lists the storage volumes themselves. */
+/**
+ * Browses the folders of shared storage; [dir] null lists the storage volumes themselves. Files that
+ * [files] accepts are listed after the folders, to be picked as [picked] through [onPick].
+ */
 @Composable
-fun FolderBrowser(volumes: List<SharedStorage.Volume>, dir: File?, title: String, onOpen: (File?) -> Unit) {
+fun FolderBrowser(
+    volumes: List<SharedStorage.Volume>,
+    dir: File?,
+    title: String,
+    onOpen: (File?) -> Unit,
+    files: ((File) -> Boolean)? = null,
+    picked: File? = null,
+    onPick: (File) -> Unit = {},
+) {
     val volume = volumes.firstOrNull { dir != null && dir.path.startsWith(it.dir.path) }
     val folders by produceState<List<Folder>?>(null, dir, volumes) {
         value = null
@@ -51,13 +63,11 @@ fun FolderBrowser(volumes: List<SharedStorage.Volume>, dir: File?, title: String
             if (dir == null) {
                 volumes.map { Folder(it.dir, 0, 0) }
             } else {
-                dir.listFiles().orEmpty()
-                    .filter { it.isDirectory && !it.name.startsWith(".") }
-                    .sortedBy { it.name.lowercase() }
-                    .map { child ->
-                        val inside = child.listFiles().orEmpty()
-                        Folder(child, inside.count { it.isDirectory }, inside.count { it.isFile })
-                    }
+                val children = dir.listFiles().orEmpty().filter { !it.name.startsWith(".") }.sortedBy { it.name.lowercase() }
+                children.filter { it.isDirectory }.map { child ->
+                    val inside = child.listFiles().orEmpty()
+                    Folder(child, inside.count { it.isDirectory }, inside.count { it.isFile })
+                } + children.filter { it.isFile && files?.invoke(it) == true }.map { Folder(it, -1, -1) }
             }
         }
     }
@@ -77,6 +87,11 @@ fun FolderBrowser(volumes: List<SharedStorage.Volume>, dir: File?, title: String
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(list, key = { it.dir.path }) { folder ->
+                    if (folder.folders < 0) {
+                        val size = android.text.format.Formatter.formatShortFileSize(LocalContext.current, folder.dir.length())
+                        EntryRow(LunarisIcons.Play, folder.dir.name, size, selected = folder.dir == picked) { onPick(folder.dir) }
+                        return@items
+                    }
                     val label = if (dir == null) volumes.first { it.dir == folder.dir }.label else folder.dir.name
                     val meta = if (dir == null) folder.dir.path else stringResource(R.string.folder_meta, folder.folders, folder.files)
                     EntryRow(if (dir == null) LunarisIcons.Drive else LunarisIcons.Folder, label, meta, selected = false) { onOpen(folder.dir) }

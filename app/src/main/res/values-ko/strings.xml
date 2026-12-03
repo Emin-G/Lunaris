@@ -152,4 +152,8 @@
     <string name="drives_connect">연결</string>
     <string name="icon_tuned">맞춤</string>
     <string name="launch_downloading">필요한 구성요소 받는 중 · %1$d%%</string>
+    <string name="add_install_start">설치 시작</string>
+    <string name="add_installer_pick_title">어떤 설치 프로그램을 실행할까요?</string>
+    <string name="add_installed_empty_title">설치된 프로그램을 찾지 못했어요</string>
+    <string name="add_installed_empty_body">설치가 끝나기 전에 닫혔을 수 있어요.</string>
 </resources>

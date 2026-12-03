@@ -91,9 +91,23 @@ import java.util.UUID
 
 private enum class Step { Pick, Scan, Found, Empty }
 
-/** Adds a program from a folder in shared storage: pick the folder, then confirm what was found. */
+/** What an installer left in the Wine prefix of program [id], to add as a program of its own. */
+class Installed(val id: String, val found: List<ExeScanner.Found>)
+
+/**
+ * Adds a program: from a folder in shared storage (pick the folder, then confirm what was found), or
+ * by running its installer ([onInstall]) and confirming what it [installed].
+ */
 @Composable
-fun BoxScope.AddProgram(visible: Boolean, resumes: Int, onDismiss: () -> Unit, onAdd: (Program) -> Unit, onGrant: () -> Unit) {
+fun BoxScope.AddProgram(
+    visible: Boolean,
+    resumes: Int,
+    installed: Installed?,
+    onDismiss: () -> Unit,
+    onAdd: (Program) -> Unit,
+    onInstall: (File) -> Unit,
+    onGrant: () -> Unit,
+) {
     val context = LocalContext.current
     val internalLabel = stringResource(R.string.storage_internal)
     val granted = remember(visible, resumes) { SharedStorage.granted(context) }
@@ -103,18 +117,26 @@ fun BoxScope.AddProgram(visible: Boolean, resumes: Int, onDismiss: () -> Unit, o
     var found by remember { mutableStateOf<List<ExeScanner.Found>>(emptyList()) }
     var chosen by remember { mutableStateOf<ExeScanner.Found?>(null) }
     var name by remember { mutableStateOf("") }
+    var fromInstaller by remember { mutableStateOf(false) }
+    var installer by remember { mutableStateOf<File?>(null) }
     val scope = rememberCoroutineScope()
-
-    LaunchedEffect(visible, volumes) {
-        if (visible) {
-            step = Step.Pick
-            if (dir == null && volumes.size == 1) dir = volumes[0].dir
-        }
-    }
 
     fun choose(f: ExeScanner.Found) {
         chosen = f
-        name = f.recipe?.title ?: f.file.nameWithoutExtension
+        name = f.recipe?.title ?: installed?.let { ExeScanner.installedName(f.file) } ?: f.file.nameWithoutExtension
+    }
+
+    LaunchedEffect(visible, volumes, installed) {
+        if (!visible) return@LaunchedEffect
+        if (installed != null) {
+            fromInstaller = true
+            found = installed.found
+            installed.found.firstOrNull()?.let(::choose)
+            step = if (installed.found.isEmpty()) Step.Empty else Step.Found
+        } else {
+            step = Step.Pick
+            if (dir == null && volumes.size == 1) dir = volumes[0].dir
+        }
     }
 
     fun scan(folder: File) {
@@ -135,9 +157,15 @@ fun BoxScope.AddProgram(visible: Boolean, resumes: Int, onDismiss: () -> Unit, o
 
     LunarisModal(visible, onDismiss) {
         ModalNav(title = { ModalNavTitle(stringResource(R.string.add_title)) }) {
-            NavItem(LunarisIcons.Folder, stringResource(R.string.add_from_folder), selected = true, onClick = {})
+            NavItem(LunarisIcons.Folder, stringResource(R.string.add_from_folder), selected = !fromInstaller, onClick = {
+                fromInstaller = false
+                step = Step.Pick
+            })
             NavItem(LunarisIcons.Recipe, stringResource(R.string.add_from_recipe), selected = false, onClick = {}, enabled = false, badge = stringResource(R.string.soon))
-            NavItem(LunarisIcons.Download, stringResource(R.string.add_run_installer), selected = false, onClick = {}, enabled = false, badge = stringResource(R.string.soon))
+            NavItem(LunarisIcons.Download, stringResource(R.string.add_run_installer), selected = fromInstaller, onClick = {
+                fromInstaller = true
+                step = Step.Pick
+            })
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
             if (!granted) {
@@ -149,14 +177,20 @@ fun BoxScope.AddProgram(visible: Boolean, resumes: Int, onDismiss: () -> Unit, o
                     when (step) {
                         Step.Pick -> {
                             PillButton(stringResource(R.string.cancel), onDismiss)
-                            PillButton(stringResource(R.string.add_use_folder), { dir?.let(::scan) }, style = ButtonStyle.Primary, enabled = dir != null)
+                            if (fromInstaller) {
+                                PillButton(stringResource(R.string.add_install_start), { installer?.let(onInstall) }, style = ButtonStyle.Primary, enabled = installer != null)
+                            } else {
+                                PillButton(stringResource(R.string.add_use_folder), { dir?.let(::scan) }, style = ButtonStyle.Primary, enabled = dir != null)
+                            }
                         }
                         Step.Scan -> PillButton(stringResource(R.string.cancel), { step = Step.Pick })
                         Step.Found -> {
                             PillButton(stringResource(R.string.back), { step = Step.Pick })
                             PillButton(stringResource(R.string.add_to_home), {
                                 val f = chosen ?: return@PillButton
-                                onAdd(draft(f, name, UUID.randomUUID().toString().take(8)).copy(folder = dir?.path))
+                                // An installed program keeps the prefix it was installed into.
+                                if (installed != null) onAdd(draft(f, name, installed.id))
+                                else onAdd(draft(f, name, UUID.randomUUID().toString().take(8)).copy(folder = dir?.path))
                             }, style = ButtonStyle.Primary, enabled = name.isNotBlank())
                         }
                         Step.Empty -> PillButton(stringResource(R.string.add_other_folder), { step = Step.Pick })
@@ -169,7 +203,14 @@ fun BoxScope.AddProgram(visible: Boolean, resumes: Int, onDismiss: () -> Unit, o
                     label = "step",
                 ) { s ->
                     when (s) {
-                        Step.Pick -> FolderBrowser(volumes, dir, stringResource(R.string.add_pick_title), onOpen = { dir = it })
+                        Step.Pick -> if (fromInstaller) {
+                            FolderBrowser(
+                                volumes, dir, stringResource(R.string.add_installer_pick_title), onOpen = { dir = it },
+                                files = { it.extension.equals("exe", ignoreCase = true) }, picked = installer, onPick = { installer = it },
+                            )
+                        } else {
+                            FolderBrowser(volumes, dir, stringResource(R.string.add_pick_title), onOpen = { dir = it })
+                        }
                         Step.Scan -> CenterPage {
                             Spinner()
                             Text(stringResource(R.string.add_scanning), style = LunarisType.heading.copy(fontSize = LunarisType.body.fontSize * 1.2f), color = Color.White)
@@ -180,8 +221,10 @@ fun BoxScope.AddProgram(visible: Boolean, resumes: Int, onDismiss: () -> Unit, o
                             Box(Modifier.size(64.dp).background(Color(0x12FFFFFF), RoundedCornerShape(20.dp)), contentAlignment = Alignment.Center) {
                                 Icon(LunarisIcons.Search, null, Modifier.size(30.dp), tint = Lunaris.colors.accentSoft)
                             }
-                            Text(stringResource(R.string.add_empty_title), style = LunarisType.heading, color = Color.White)
-                            Text(stringResource(R.string.add_empty_body, dir?.name.orEmpty()), style = LunarisType.body, color = Lunaris.colors.textTertiary, textAlign = TextAlign.Center)
+                            val emptyTitle = if (installed != null) R.string.add_installed_empty_title else R.string.add_empty_title
+                            val emptyBody = if (installed != null) stringResource(R.string.add_installed_empty_body) else stringResource(R.string.add_empty_body, dir?.name.orEmpty())
+                            Text(stringResource(emptyTitle), style = LunarisType.heading, color = Color.White)
+                            Text(emptyBody, style = LunarisType.body, color = Lunaris.colors.textTertiary, textAlign = TextAlign.Center)
                         }
                     }
                 }

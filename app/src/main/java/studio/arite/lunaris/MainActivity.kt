@@ -26,19 +26,24 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import studio.arite.lunaris.display.Compositor
 import studio.arite.lunaris.display.Departure
 import studio.arite.lunaris.display.DisplayActivity
+import studio.arite.lunaris.programs.ExeScanner
 import studio.arite.lunaris.programs.Look
+import studio.arite.lunaris.programs.Palette
 import studio.arite.lunaris.programs.Program
 import studio.arite.lunaris.programs.Programs
 import studio.arite.lunaris.programs.ProgramIcons
 import studio.arite.lunaris.programs.Recipes
 import studio.arite.lunaris.programs.SharedStorage
 import studio.arite.lunaris.runtime.DisplayScale
+import studio.arite.lunaris.runtime.Links
 import studio.arite.lunaris.runtime.WineRuntime
 import studio.arite.lunaris.ui.add.AddProgram
+import studio.arite.lunaris.ui.add.Installed
 import studio.arite.lunaris.ui.home.HomeScreen
 import studio.arite.lunaris.ui.home.TunedIcons
 import studio.arite.lunaris.ui.launch.LaunchOverlay
@@ -50,10 +55,15 @@ import studio.arite.lunaris.settings.LauncherSettings
 import studio.arite.lunaris.ui.settings.Settings
 import studio.arite.lunaris.ui.settings.SettingsTarget
 import java.io.File
+import java.util.UUID
 
 class MainActivity : ComponentActivity() {
     private var launch by mutableStateOf<LaunchRequest?>(null)
     private var adding by mutableStateOf(false)
+    /** A program's installer running, by the id its program will have. */
+    private var installing by mutableStateOf<String?>(null)
+    private var installed by mutableStateOf<Installed?>(null)
+    private var installer by mutableStateOf<Program?>(null)
     private var settings by mutableStateOf<SettingsTarget?>(null)
     private var removeRequest by mutableStateOf<Program?>(null)
     /** A program is on screen over the home screen. */
@@ -85,6 +95,7 @@ class MainActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
         }
         Programs.load(this)
+        Links.watch(this)
         LauncherSettings.load(this)
         Compositor.windowReadyListener = { prefix ->
             launch?.takeIf { WineRuntime.prefixOf(this, it.program.id) == prefix }?.windowReady = true
@@ -113,6 +124,7 @@ class MainActivity : ComponentActivity() {
                         covered = adding || settings != null,
                         removeRequest = removeRequest,
                         onRemoveRequestSeen = { removeRequest = null },
+                        installer = installer,
                     )
                     // Programs added, or from before icons existed, get the icon in their exe.
                     LaunchedEffect(Unit) {
@@ -147,13 +159,34 @@ class MainActivity : ComponentActivity() {
                     AddProgram(
                         visible = adding,
                         resumes = resumes,
-                        onDismiss = { adding = false },
+                        installed = installed,
+                        onDismiss = {
+                            adding = false
+                            // An install left unadded takes its Wine environment with it.
+                            installed?.let { WineRuntime.forget(this@MainActivity, it.id) }
+                            installed = null
+                        },
                         onAdd = {
                             adding = false
+                            installed = null
                             Programs.add(it)
                         },
+                        onInstall = ::install,
                         onGrant = ::requestStorage,
                     )
+                    // When an installer is done, what it installed is offered to add.
+                    LaunchedEffect(installing) {
+                        val id = installing ?: return@LaunchedEffect
+                        snapshotFlow { WineRuntime.running[id] == true }.first { it }
+                        snapshotFlow { WineRuntime.running[id] == true }.first { !it }
+                        val found = withContext(Dispatchers.IO) {
+                            ExeScanner.scanInstalled(this@MainActivity, WineRuntime.prefixOf(this@MainActivity, id))
+                        }
+                        installing = null
+                        installer = null
+                        installed = Installed(id, found)
+                        adding = true
+                    }
                     launch?.let { request ->
                         LaunchOverlay(
                             request,
@@ -200,7 +233,7 @@ class MainActivity : ComponentActivity() {
         // A program quit from its screen comes back into its icon; one with nothing to show just glints.
         Departure.pending?.let { departure ->
             Departure.pending = null
-            val program = Programs.all.firstOrNull { it.id == departure.program }
+            val program = (Programs.all + listOfNotNull(installer)).firstOrNull { it.id == departure.program }
             val icon = icons[departure.program]
             returning = if (program != null && icon != null && departure.frame != null) Returning(program, departure.frame, icon) else null
             if (returning == null) glint = departure.program
@@ -210,6 +243,19 @@ class MainActivity : ComponentActivity() {
     private fun requestStorage() {
         val intent = SharedStorage.settingsIntent(this)
         if (intent != null) startActivity(intent) else legacyStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+    }
+
+    /** Runs [installer] in a Wine environment of its own, which the program it installs keeps. */
+    private fun install(installer: File) {
+        adding = false
+        val id = UUID.randomUUID().toString().take(8)
+        installing = id
+        val program = Program(id, installer.nameWithoutExtension, installer.path, null, Palette.forName(installer.name), maximized = false, icon = "")
+        this.installer = program
+        val metrics = resources.displayMetrics
+        val size = 104 * metrics.density
+        val center = androidx.compose.ui.geometry.Offset(metrics.widthPixels / 2f, metrics.heightPixels / 2f)
+        start(program, Rect(center.x - size / 2, center.y - size / 2, center.x + size / 2, center.y + size / 2))
     }
 
     private fun start(program: Program, icon: Rect) {

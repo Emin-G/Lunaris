@@ -154,4 +154,8 @@
     <string name="drives_connect">Connect</string>
     <string name="icon_tuned">Tuned</string>
     <string name="launch_downloading">Getting what it needs · %1$d%%</string>
+    <string name="add_install_start">Install</string>
+    <string name="add_installer_pick_title">Which installer should run?</string>
+    <string name="add_installed_empty_title">Nothing was installed</string>
+    <string name="add_installed_empty_body">The installer may have closed before it finished.</string>
 </resources>

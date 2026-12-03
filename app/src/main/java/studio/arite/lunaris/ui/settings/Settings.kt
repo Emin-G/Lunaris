@@ -203,7 +203,7 @@ fun BoxScope.Settings(target: SettingsTarget?, onDismiss: () -> Unit, onRemove: 
                             enabled = pickDir != null && letter != null,
                         )
                     },
-                ) { FolderBrowser(volumes, pickDir, stringResource(R.string.drives_pick_title)) { pickDir = it } }
+                ) { FolderBrowser(volumes, pickDir, stringResource(R.string.drives_pick_title), onOpen = { pickDir = it }) }
                 return@Column
             }
             ModalPane(
@@ -347,7 +347,10 @@ private fun ColumnScope.ProgramPage(page: Page, program: Program, onRemove: (Pro
             if (File(program.exe).isAbsolute) {
                 SectionLabel(stringResource(R.string.settings_drives))
                 Card {
-                    DriveRow('d', program.folder ?: File(program.exe).parent.orEmpty(), stringResource(R.string.drives_program_folder), primary = true, divider = false)
+                    // A program installed into its Wine environment lives on C:, with no folder of its own as D:.
+                    if (!program.exe.startsWith(WineRuntime.prefixOf(context, program.id).path + "/")) {
+                        DriveRow('d', program.folder ?: File(program.exe).parent.orEmpty(), stringResource(R.string.drives_program_folder), primary = true, divider = false)
+                    }
                     LauncherSettings.drives.filter { d -> program.drives.none { it.letter == d.letter } }.forEach { drive ->
                         DriveRow(drive.letter, drive.path, stringResource(R.string.drives_everyone))
                     }
