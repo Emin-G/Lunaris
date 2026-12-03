@@ -1,0 +1,41 @@
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -514,6 +514,7 @@
+     struct wayland_surface *surface;
+     INT width, height;
+     UINT flags = 0;
++    BOOL move = FALSE;
+     uint32_t state;
+     DWORD style;
+     BOOL needs_enter_size_move = FALSE;
+@@ -620,12 +621,29 @@
+ 
+     wayland_win_data_release(data);
+ 
++    /* Wayland gives no positions, so a window stays where Windows last put it. A maximized or
++     * fullscreen one fills its output from the corner though: keep it there, or whatever the
++     * program works out in screen coordinates lands off by where the window used to be. */
++    if (state & (WAYLAND_SURFACE_CONFIG_STATE_MAXIMIZED | WAYLAND_SURFACE_CONFIG_STATE_FULLSCREEN))
++    {
++        HMONITOR monitor = NtUserMonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY);
++        MONITORINFO mi = {.cbSize = sizeof(mi)};
++
++        if (monitor && NtUserGetMonitorInfo(monitor, &mi) &&
++            (rect.left != mi.rcMonitor.left || rect.top != mi.rcMonitor.top))
++        {
++            OffsetRect(&rect, mi.rcMonitor.left - rect.left, mi.rcMonitor.top - rect.top);
++            move = TRUE;
++        }
++    }
++
+     TRACE("processing=%dx%d,%#x\n", width, height, state);
+ 
+     if (needs_enter_size_move) send_message(hwnd, WM_ENTERSIZEMOVE, 0, 0);
+     if (needs_exit_size_move) send_message(hwnd, WM_EXITSIZEMOVE, 0, 0);
+ 
+-    flags |= SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE;
++    flags |= SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER;
++    if (!move) flags |= SWP_NOMOVE;
+     if (rect.left == rect.right || rect.bottom == rect.top) flags |= SWP_NOSIZE;
+ 
+     style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
