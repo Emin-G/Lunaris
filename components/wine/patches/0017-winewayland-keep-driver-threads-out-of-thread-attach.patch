@@ -1,0 +1,39 @@
+--- a/dlls/winewayland.drv/dllmain.c
++++ b/dlls/winewayland.drv/dllmain.c
+@@ -93,10 +93,21 @@
+     return 0;
+ }
+ 
+-BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
++/* The driver's threads are its own, so the program's DLLs and TLS callbacks
++ * aren't told about them: the driver can load before the program has set up
++ * its runtime, which those callbacks rely on. */
++static void start_driver_thread(LPTHREAD_START_ROUTINE proc)
+ {
+-    DWORD tid;
++    HANDLE thread;
++
++    if (!NtCreateThreadEx(&thread, THREAD_ALL_ACCESS, NULL, GetCurrentProcess(),
++                          (PRTL_THREAD_START_ROUTINE)proc, NULL,
++                          THREAD_CREATE_FLAGS_SKIP_THREAD_ATTACH, 0, 0, 0, NULL))
++        NtClose(thread);
++}
+ 
++BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
++{
+     if (reason != DLL_PROCESS_ATTACH) return TRUE;
+ 
+     DisableThreadLibraryCalls(instance);
+@@ -106,10 +117,10 @@
+         return FALSE;
+ 
+     /* Read wayland events from a dedicated thread. */
+-    CloseHandle(CreateThread(NULL, 0, wayland_read_events_thread, NULL, 0, &tid));
++    start_driver_thread(wayland_read_events_thread);
+     /* Handle clipboard events in a dedicated thread, if needed. */
+     if (!WAYLANDDRV_UNIX_CALL(init_clipboard, NULL))
+-        CloseHandle(CreateThread(NULL, 0, clipboard_thread, NULL, 0, &tid));
++        start_driver_thread(clipboard_thread);
+ 
+     return TRUE;
+ }
