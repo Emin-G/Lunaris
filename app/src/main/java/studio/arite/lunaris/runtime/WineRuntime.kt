@@ -17,6 +17,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
+import studio.arite.lunaris.programs.ExeScanner
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -50,7 +52,22 @@ object WineRuntime {
         val log = File(home, "logs/wine.log")
     }
 
-    enum class Stage { Preparing, Downloading, Starting, Started, Failed }
+    enum class Stage { Preparing, Starting, Started, Failed }
+
+    /** What preparing a program is busy with right now, for its launch screen. */
+    sealed interface Task {
+        data class Downloading(val name: String, val done: Float) : Task
+        data class Unpacking(val name: String, val done: Float) : Task
+        data class Installing(val name: String) : Task
+        /** A new prefix: Wine writes its registry and folders, the slowest step. */
+        data object CreatingPrefix : Task
+        /** The x86 emulators and DXVK go into system32. */
+        data object LinkingEmulation : Task
+        data object RegisteringFonts : Task
+        /** Display scale, fonts, DLL choices and the like go into the registry. */
+        data object WritingSettings : Task
+        data object SystemFiles : Task
+    }
 
     private val main = Handler(Looper.getMainLooper())
 
@@ -121,7 +138,7 @@ object WineRuntime {
     fun launch(
         context: Context, programId: String, exe: File, args: List<String>, scale: Int, maximized: Boolean,
         root: File?, drives: Map<Char, File>, runtimes: List<String>,
-        onStage: (Stage) -> Unit, onProgress: (Float) -> Unit,
+        onStage: (Stage) -> Unit, onTask: (Task?) -> Unit,
     ) {
         val app = context.applicationContext
         val prefix = prefixOf(app, programId)
@@ -146,9 +163,11 @@ object WineRuntime {
         worker.execute {
             try {
                 onStage(Stage.Preparing)
-                prepare(app, prefix, scale, mapped, runtimes)
-                if (MsRuntimes.missing(app, runtimes).isNotEmpty()) onStage(Stage.Downloading)
-                MsRuntimes.install(app, runtimes, prefix, onProgress)
+                val webView2 = WebView2.ID in runtimes || usesWebView2(prefix, exe)
+                val webView2Folder = if (webView2) WebView2.install(app, onTask) else null
+                prepare(app, prefix, scale, mapped, runtimes, webView2Folder, onTask)
+                MsRuntimes.install(app, runtimes, prefix, onTask)
+                onTask(null)
                 onStage(Stage.Starting)
                 val process = start(app, Paths(app).wine, command, prefix, folder)
                 // Wine gives up within moments when the program can't be loaded at all. A launcher
@@ -204,11 +223,73 @@ object WineRuntime {
         }
     }
 
+    /** Programs the user ended, until whoever waits on them has seen it. */
+    private val ended = ConcurrentHashMap.newKeySet<String>()
+
     /** Ends every process in a program's prefix, as if it were shut down. */
     fun stop(context: Context, programId: String?) {
         val app = context.applicationContext
+        programId?.let { ended += it }
         val prefix = programId?.let { prefixOf(app, it) } ?: Paths(app).prefix
         worker.execute { runCatching { run(app, Paths(app).server, listOf("-k"), prefix) } }
+    }
+
+    /** Where installed programs live; installers and their helpers run from anywhere else. */
+    private val installedPlaces = listOf("c:\\program files\\", "c:\\program files (x86)\\")
+
+    /**
+     * Waits while an installer works in [programId]'s prefix: it may hand over to other installers
+     * (setup.tmp, msiexec) on the way, and may start what it installed at the end. Returns false
+     * when the user ended it first. Blocks.
+     */
+    fun awaitInstall(context: Context, programId: String): Boolean {
+        val prefix = prefixOf(context.applicationContext, programId)
+        ended -= programId
+        var calm = 0
+        // Installers handing over can leave a moment with nothing running.
+        while (calm < 2) {
+            Thread.sleep(POLL_MS)
+            if (ended.remove(programId)) return false
+            calm = if (programs(prefix).any(::installing)) 0 else calm + 1
+        }
+        return true
+    }
+
+    /** Ends what an installer left running, the program it installed most likely. Blocks. */
+    fun end(context: Context, programId: String) {
+        val app = context.applicationContext
+        run(app, Paths(app).server, listOf("-k"), prefixOf(app, programId))
+    }
+
+    private fun installing(program: String): Boolean {
+        val path = program.lowercase()
+        val name = path.substringAfterLast('\\').substringAfterLast('/')
+        val installed = installedPlaces.any { path.startsWith(it) } || "\\appdata\\local\\programs\\" in path
+        return !installed || ExeScanner.helper.containsMatchIn(name)
+    }
+
+    /** The Windows programs running in [prefix] as Wine was asked to start them, Wine's own left out. */
+    private fun programs(prefix: File): List<String> {
+        val wanted = "WINEPREFIX=${prefix.path}"
+        return File("/proc").listFiles().orEmpty().mapNotNull { dir ->
+            if (!dir.name.all(Char::isDigit)) return@mapNotNull null
+            runCatching {
+                val args = File(dir, "cmdline").readText().split('\u0000')
+                if (!File(dir, "environ").readText().split('\u0000').contains(wanted)) return@runCatching null
+                val loader = args.indexOfLast { it.endsWith("/wine") }
+                val program = args.getOrNull(loader + 1)?.takeIf { loader >= 0 && it.isNotEmpty() } ?: return@runCatching null
+                val name = program.substringAfterLast('\\').substringAfterLast('/').lowercase().removeSuffix(".exe")
+                program.takeIf { system.none { it.removeSuffix(".exe") == name } }
+            }.getOrNull()
+        }
+    }
+
+    /** Deletes prefixes no program owns, left by installs the app didn't see to the end. */
+    fun forgetOthers(context: Context, keep: Collection<String>) {
+        Paths(context).prefixes.listFiles().orEmpty().filter { it.isDirectory && it.name !in keep }.forEach {
+            Log.i(TAG, "deleting the unowned prefix ${it.name}")
+            forget(context, it.name)
+        }
     }
 
     /** Stops a program's Wine and deletes its prefix, leaving the program's own files alone. */
@@ -242,11 +323,22 @@ object WineRuntime {
     /** [drives] replace every drive but C:; null leaves them as they are. */
     private fun prepare(
         context: Context, prefix: File, scale: Int, drives: Map<Char, File>? = null, runtimes: List<String> = emptyList(),
+        webView2: File? = null, onTask: (Task?) -> Unit = {},
     ) {
         installAssets(context, "xkb", Paths(context).xkb)
         AudioOutput.ensure(context)
-        Prefix.ensure(context, prefix, scale, runtimes)
+        Prefix.ensure(context, prefix, scale, runtimes, webView2, onTask)
         drives?.let { Prefix.mapDrives(prefix, it) }
+    }
+
+    /** Whether [exe] loads WebView2, remembered in its prefix until the exe changes. */
+    private fun usesWebView2(prefix: File, exe: File): Boolean {
+        val cache = File(prefix, ".webview2")
+        val key = "${exe.path}\n${exe.length()}\n${exe.lastModified()}"
+        cache.takeIf { it.isFile }?.readText()?.let { if (it.substringBeforeLast('\n') == key) return it.endsWith("\ntrue") }
+        val uses = runCatching { WebView2.usedBy(exe) }.getOrDefault(false)
+        runCatching { prefix.mkdirs(); cache.writeText("$key\n$uses") }
+        return uses
     }
 
     /**

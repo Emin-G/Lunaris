@@ -34,9 +34,9 @@
     },
     "runtimes": {
       "type": "array",
-      "items": { "enum": ["d3dx9_43", "d3dcompiler_43"] },
+      "items": { "enum": ["d3dx9_43", "d3dcompiler_43", "webview2"] },
       "uniqueItems": true,
-      "description": "Microsoft DLLs the program needs; Lunaris fetches them from Microsoft."
+      "description": "Microsoft runtimes the program needs (DLLs, or the WebView2 runtime); Lunaris fetches them from Microsoft."
     }
   },
   "$defs": {

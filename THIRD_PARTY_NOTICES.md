@@ -12,8 +12,20 @@ the full license texts live next to the code or ship with the built components.
 | [wayland-protocols](https://gitlab.freedesktop.org/wayland/wayland-protocols) | as shipped in Wine 11.23 | MIT | `third_party/wayland-protocols` | Generated xdg-shell, viewporter and text-input-unstable-v3 code; notices are in each file |
 | [xkeyboard-config](https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config) | 2.41 | MIT / HPND | `third_party/xkeyboard-config` | US keymap compiled with libxkbcommon 1.13.2, and `rules/evdev.xml` |
 
-These are compiled into `liblunaris_compositor.so` or bundled with it, so their notices must
-also appear in the app.
+| [LZMA SDK](https://www.7-zip.org/sdk.html) | 26.06 | Public domain | `third_party/lzma-sdk` | 7z decoder subset (`C/`), compiled into `liblunaris_archive.so` |
+
+These are compiled into `liblunaris_compositor.so` or `liblunaris_archive.so`, or bundled with them,
+so their notices must also appear in the app.
+
+## Fetched from their makers
+
+Not stored in this repository or shipped with the app. Lunaris downloads them from the maker's
+own servers when a program needs them and checks them against known hashes.
+
+| Software | Source |
+| --- | --- |
+| Microsoft DirectX End-User Runtime (June 2010): `d3dx9_43.dll`, `D3DCompiler_43.dll` | download.microsoft.com |
+| Microsoft Edge WebView2 Runtime 109.0.1518.78 | Microsoft Update Catalog (catalog.s.download.windowsupdate.com) |
 
 ## Built from source by `components/`
 

@@ -8,7 +8,7 @@ import java.util.Locale
 /** Brings the Wine prefix in line with Lunaris' settings: x86 emulation, DXVK, fonts and display scale. */
 internal object Prefix {
     /** Bump when what [registry] writes changes. */
-    private const val VERSION = 8
+    private const val VERSION = 10
 
     /** FEX's emulator DLL, which ARM64EC processes use for x86_64 code instead of Windows' xtajit64. */
     private const val X64_EMULATOR = "libarm64ecfex.dll"
@@ -30,6 +30,8 @@ internal object Prefix {
 
     private const val SYSTEM_LINK ="HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink"
     private const val REPLACEMENTS = "HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements"
+    private const val ENVIRONMENT = "HKEY_CURRENT_USER\\Environment"
+    private const val WEBVIEW2_DEFAULTS = "HKEY_CURRENT_USER\\Software\\Wine\\AppDefaults\\msedgewebview2.exe"
 
     /** Fonts that fall back to the CJK font for characters they lack. */
     private val LINKED = listOf(
@@ -66,19 +68,30 @@ internal object Prefix {
         Replacement("Microsoft JhengHei", "TC"),
     )
 
-    /** [runtimes] are Microsoft DLLs (see MsRuntimes) the program prefers to Wine's own. */
-    fun ensure(context: Context, prefix: File, scale: Int, runtimes: List<String> = emptyList()) {
+    /**
+     * [runtimes] are Microsoft DLLs (see MsRuntimes) the program prefers to Wine's own; [webView2] is
+     * the WebView2 runtime, for programs that draw web pages.
+     */
+    fun ensure(
+        context: Context, prefix: File, scale: Int, runtimes: List<String> = emptyList(), webView2: File? = null,
+        onTask: (WineRuntime.Task?) -> Unit = {},
+    ) {
         val paths = WineRuntime.Paths(context)
         val fonts = CjkFonts.find()
         val dxvk = paths.dxvk.listFiles { f -> f.extension == "dll" }.orEmpty().sortedBy { it.name }
         val marker = File(prefix, ".lunaris")
         val applied = marker.takeIf { it.isFile }?.readLines().orEmpty()
         val wine = wineBuild(paths)
-        val state = listOf("$VERSION", "$scale", "${fonts?.file}", "${fonts?.families}", "${dxvk.map { it.name }}", "$runtimes", wine)
+        val state = listOf("$VERSION", "$scale", "${fonts?.file}", "${fonts?.families}", "${dxvk.map { it.name }}", "$runtimes", wine, "${webView2?.path}")
         if (applied != state) {
             val fresh = !File(prefix, "system.reg").isFile
-            if (fresh) WineRuntime.run(context, paths.wine, listOf("wineboot", "--init"), prefix)
+            if (fresh) {
+                onTask(WineRuntime.Task.CreatingPrefix)
+                WineRuntime.run(context, paths.wine, listOf("wineboot", "--init"), prefix)
+            }
+            onTask(WineRuntime.Task.LinkingEmulation)
             linkDlls(paths, prefix, dxvk)
+            onTask(WineRuntime.Task.RegisteringFonts)
             // Fonts sit in C:\windows\Fonts, registered by file name as on Windows: Wine's own paths
             // mean nothing to web views, which then find no font at all.
             val fontDir = File(prefix, "drive_c/windows/Fonts")
@@ -87,21 +100,26 @@ internal object Prefix {
             fonts?.let { link(it.file, fontDir) }
             val registered = wineFonts.associate { WINE_FONTS.getValue(it.name) to it.name } +
                 listOfNotNull(fonts?.let { it.families.first() to it.file.name })
+            onTask(WineRuntime.Task.WritingSettings)
             File(prefix, "drive_c/$REG_FILE").writeBytes(
-                registry(scale, fonts, registered, dxvk.map { it.nameWithoutExtension } + runtimes, Links.browser(context)),
+                registry(scale, fonts, registered, dxvk.map { it.nameWithoutExtension } + runtimes, Links.browser(context), webView2 != null),
             )
             WineRuntime.run(context, paths.wine, listOf("regedit", "/S", "C:\\$REG_FILE"), prefix)
             // 32-bit system files install once the x86 emulator is in place, and only in bootstrap
             // mode, as when Wine starts a prefix. A different Wine brings its own system files too.
             if (fresh || applied.getOrNull(6) != wine || applied.firstOrNull() != "$VERSION") {
+                onTask(WineRuntime.Task.SystemFiles)
                 WineRuntime.run(context, paths.server, listOf("-k"), prefix)
                 WineRuntime.run(context, paths.wine, listOf("wineboot", "-u"), prefix, mapOf("WINEBOOTSTRAPMODE" to "1"))
             }
             // Each session reads the system DPI once; programs still open close here.
             if (applied.getOrNull(1) != "$scale") WineRuntime.run(context, paths.server, listOf("-k"), prefix)
             marker.writeText(state.joinToString("\n"))
+            onTask(null)
         }
         linkDlls(paths, prefix, dxvk)
+        val webView2Link = File(prefix, WebView2.PREFIX_FOLDER)
+        if (webView2 != null) link(webView2, webView2Link.parentFile!!, webView2Link.name) else webView2Link.delete()
     }
 
     /**
@@ -143,9 +161,9 @@ internal object Prefix {
         return "wine ${ntdll.length()} ${File(paths.dlls, "i386-windows").isDirectory}"
     }
 
-    private fun link(file: File, dir: File) {
+    private fun link(file: File, dir: File, name: String = file.name) {
         dir.mkdirs()
-        val link = File(dir, file.name)
+        val link = File(dir, name)
         if (runCatching { Os.readlink(link.path) }.getOrNull() == file.path) return
         link.delete()
         Os.symlink(file.path, link.path)
@@ -153,6 +171,7 @@ internal object Prefix {
 
     private fun registry(
         scale: Int, fonts: CjkFonts?, fontFiles: Map<String, String>, nativeDlls: List<String>, browser: String,
+        webView2: Boolean,
     ): ByteArray {
         val dpi = 96 * scale / 100
         val text = buildString {
@@ -173,6 +192,20 @@ internal object Prefix {
                 key(fontKey)
                 fontFiles.forEach { (name, file) -> string("$name (TrueType)", file) }
             }
+            // WebView2 runs from its fixed-version folder and without Chromium's sandbox, whose
+            // restricted processes can't start under Wine. Told it runs on Windows 10, it draws
+            // nothing but a white page.
+            key(ENVIRONMENT)
+            if (webView2) {
+                string("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", WebView2.WINDOWS_FOLDER.replace("\\", "\\\\"))
+                string("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--no-sandbox")
+                key(WEBVIEW2_DEFAULTS)
+                string("Version", "win7")
+            } else {
+                delete("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER")
+                delete("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+                append("\n[-$WEBVIEW2_DEFAULTS]\n")
+            }
             if (fonts != null) {
                 key(SYSTEM_LINK)
                 LINKED.forEach { name -> multiString(name, fonts.families.map { "${fonts.file.name},$it" }) }
@@ -190,6 +223,8 @@ internal object Prefix {
         append(String.format(Locale.ROOT, "\"%s\"=dword:%08x\n", name, value))
 
     private fun StringBuilder.string(name: String, value: String) = append("\"$name\"=\"$value\"\n")
+
+    private fun StringBuilder.delete(name: String) = append("\"$name\"=-\n")
 
     private fun StringBuilder.multiString(name: String, values: List<String>) {
         val bytes = values.joinToString("") { "$it\u0000" }.plus("\u0000").toByteArray(Charsets.UTF_16LE)

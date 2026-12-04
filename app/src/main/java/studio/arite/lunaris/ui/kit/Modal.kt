@@ -66,16 +66,18 @@ import studio.arite.lunaris.ui.theme.LunarisType
 
 /**
  * A large window over the home screen with a navigation column on the left, as used by
- * Add and Settings. Tapping outside closes it.
+ * Add and Settings. Tapping outside closes it, unless [outsideCloses] is off.
  */
 @Composable
-fun BoxScope.LunarisModal(visible: Boolean, onDismiss: () -> Unit, content: @Composable RowScope.() -> Unit) {
+fun BoxScope.LunarisModal(
+    visible: Boolean, onDismiss: () -> Unit, outsideCloses: Boolean = true, content: @Composable RowScope.() -> Unit,
+) {
     AnimatedVisibility(visible, enter = fadeIn(tween(300)), exit = fadeOut(tween(260))) {
         Box(
             Modifier
                 .fillMaxSize()
                 .background(Lunaris.colors.scrim)
-                .clickable(remember { MutableInteractionSource() }, null, onClick = onDismiss),
+                .clickable(remember { MutableInteractionSource() }, null) { if (outsideCloses) onDismiss() },
         )
     }
     AnimatedVisibility(

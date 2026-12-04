@@ -153,9 +153,20 @@
     <string name="drives_whole_body">The program will see, and can change, every file in it, not just its own.</string>
     <string name="drives_connect">Connect</string>
     <string name="icon_tuned">Tuned</string>
-    <string name="launch_downloading">Getting what it needs · %1$d%%</string>
+    <string name="launch_downloading">Downloading %1$s · %2$d%%</string>
+    <string name="launch_unpacking">Unpacking %1$s · %2$d%%</string>
+    <string name="launch_installing">Installing %1$s</string>
+    <string name="launch_prefix_create">Creating this program\'s Wine environment</string>
+    <string name="launch_prefix_emulation">Linking graphics drivers</string>
+    <string name="launch_prefix_fonts">Registering fonts</string>
+    <string name="launch_prefix_settings">Applying display scale and settings</string>
+    <string name="launch_prefix_system">Setting up system files</string>
     <string name="add_install_start">Install</string>
     <string name="add_installer_pick_title">Which installer should run?</string>
+    <string name="add_discard_question">Close without adding it?</string>
+    <string name="add_discard_body">The program you just installed lives in this Wine environment,\nso closing deletes it too.</string>
+    <string name="add_discard">Delete and close</string>
+    <string name="remove_body_installed">This program is installed inside Lunaris,\nso it is deleted together with its Wine environment.</string>
     <string name="add_installed_empty_title">Nothing was installed</string>
     <string name="add_installed_empty_body">The installer may have closed before it finished.</string>
 </resources>

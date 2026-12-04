@@ -75,6 +75,7 @@ import studio.arite.lunaris.ui.kit.CardRow
 import studio.arite.lunaris.ui.kit.EntryRow
 import studio.arite.lunaris.ui.kit.FolderBrowser
 import studio.arite.lunaris.ui.kit.LunarisIcons
+import studio.arite.lunaris.ui.kit.ConfirmDialog
 import studio.arite.lunaris.ui.kit.LunarisModal
 import studio.arite.lunaris.ui.kit.ModalNav
 import studio.arite.lunaris.ui.kit.ModalNavTitle
@@ -155,7 +156,10 @@ fun BoxScope.AddProgram(
         }
     }
 
-    LunarisModal(visible, onDismiss) {
+    // Closing right after an install throws the installed program away, so it asks first.
+    var discarding by remember { mutableStateOf(false) }
+    val close = if (installed?.found?.isNotEmpty() == true) { { discarding = true } } else onDismiss
+    LunarisModal(visible, close, outsideCloses = installed == null) {
         ModalNav(title = { ModalNavTitle(stringResource(R.string.add_title)) }) {
             NavItem(LunarisIcons.Folder, stringResource(R.string.add_from_folder), selected = !fromInstaller, onClick = {
                 fromInstaller = false
@@ -169,14 +173,14 @@ fun BoxScope.AddProgram(
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
             if (!granted) {
-                ModalPane(header = {}, onClose = onDismiss) { PermissionPage(onGrant) }
+                ModalPane(header = {}, onClose = close) { PermissionPage(onGrant) }
             } else ModalPane(
                 header = { Stepper(confirming = step == Step.Found) },
-                onClose = onDismiss,
+                onClose = close,
                 footer = {
                     when (step) {
                         Step.Pick -> {
-                            PillButton(stringResource(R.string.cancel), onDismiss)
+                            PillButton(stringResource(R.string.cancel), close)
                             if (fromInstaller) {
                                 PillButton(stringResource(R.string.add_install_start), { installer?.let(onInstall) }, style = ButtonStyle.Primary, enabled = installer != null)
                             } else {
@@ -230,6 +234,20 @@ fun BoxScope.AddProgram(
                 }
             }
         }
+    }
+
+    if (discarding && visible) {
+        ConfirmDialog(
+            title = name.ifBlank { stringResource(R.string.add_title) },
+            question = stringResource(R.string.add_discard_question),
+            body = stringResource(R.string.add_discard_body),
+            confirm = stringResource(R.string.add_discard),
+            onCancel = { discarding = false },
+            onConfirm = {
+                discarding = false
+                onDismiss()
+            },
+        ) { Icon(LunarisIcons.Download, null, Modifier.size(44.dp), tint = Lunaris.colors.accentSoft) }
     }
 }
 

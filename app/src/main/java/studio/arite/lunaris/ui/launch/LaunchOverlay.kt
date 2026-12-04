@@ -27,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -78,8 +77,8 @@ import kotlin.random.Random
 @Stable
 class LaunchRequest(val program: Program, val icon: Rect, val look: Look, val recipe: String?) {
     var stage by mutableStateOf(WineRuntime.Stage.Preparing)
-    /** How much of the Microsoft runtimes the program needs has arrived, while [stage] is Downloading. */
-    var download by mutableFloatStateOf(0f)
+    /** What preparing is busy with, while [stage] is Preparing; null when only checking what's there. */
+    var task by mutableStateOf<WineRuntime.Task?>(null)
     /** The compositor has the program's first window ready to be seen. */
     var windowReady by mutableStateOf(false)
 }
@@ -105,6 +104,15 @@ private val stars: List<Star> = Random(2026_12_01).let { r ->
 
 private val iconSize = 168.dp
 private const val WINDOW_WAIT_MS = 20_000L
+/** Preparing steps stay up at least this long, so quick ones can still be read. */
+private const val STEP_DWELL_MS = 700L
+
+/** The line a task shows: a download or unpacking keeps its line while its percentage climbs. */
+private fun lineOf(task: WineRuntime.Task): Any = when (task) {
+    is WineRuntime.Task.Downloading -> "download" to task.name
+    is WineRuntime.Task.Unpacking -> "unpack" to task.name
+    else -> task
+}
 
 /**
  * The program's icon rises from its tile to the middle of a sky of falling stars in the program's
@@ -117,7 +125,15 @@ fun LaunchOverlay(request: LaunchRequest, onReveal: () -> Unit, onDone: () -> Un
     var step by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(false) }
     val failed = request.stage == WineRuntime.Stage.Failed
-    val downloading = request.stage == WineRuntime.Stage.Downloading
+    val task = request.task.takeIf { request.stage == WineRuntime.Stage.Preparing }
+    var shown by remember { mutableStateOf<Any?>(null) }
+    var finished by remember { mutableStateOf(false) }
+    LaunchedEffect(request) {
+        snapshotFlow { request.task?.takeIf { request.stage == WineRuntime.Stage.Preparing }?.let(::lineOf) }.collect {
+            shown = it
+            if (it != null) delay(STEP_DWELL_MS)
+        }
+    }
     val seconds by produceState(0f) {
         var start = -1L
         while (true) withFrameNanos { now ->
@@ -133,7 +149,7 @@ fun LaunchOverlay(request: LaunchRequest, onReveal: () -> Unit, onDone: () -> Un
     // Each step stays up long enough to read, however quickly Wine gets there.
     LaunchedEffect(request.stage) {
         val target = when (request.stage) {
-            WineRuntime.Stage.Preparing, WineRuntime.Stage.Downloading -> 0
+            WineRuntime.Stage.Preparing -> 0
             WineRuntime.Stage.Starting -> 1
             WineRuntime.Stage.Started -> 2
             WineRuntime.Stage.Failed -> return@LaunchedEffect
@@ -146,21 +162,28 @@ fun LaunchOverlay(request: LaunchRequest, onReveal: () -> Unit, onDone: () -> Un
             delay(900)
             // Hand over once the window is there, already at its final size, not to an empty screen.
             withTimeoutOrNull(WINDOW_WAIT_MS) { snapshotFlow { request.windowReady }.first { it } }
+            // The bar fills up before the program shows, rather than vanishing part way.
+            finished = true
+            delay(650)
             onReveal()
             launch { fade.animateTo(0f, tween(480)) }
             delay(520)
             onDone()
         }
     }
-    val progress by animateFloatAsState(
-        when {
-            !loading -> 0.08f
-            fade.value < 1f -> 1f
-            downloading -> 0.08f + 0.26f * request.download
-            else -> listOf(0.34f, 0.68f, 0.9f)[step]
-        },
-        tween(600, easing = LunarisMotion.emphasized), label = "progress",
-    )
+    // Downloads, unpacking and the prefix come in either order, so the bar only ever moves on.
+    val reached = remember { floatArrayOf(0f) }
+    val wanted = when {
+        !loading -> 0f
+        finished || fade.value < 1f -> 1f
+        task is WineRuntime.Task.Downloading -> 0.2f * task.done
+        task is WineRuntime.Task.Unpacking -> 0.2f + 0.08f * task.done
+        task is WineRuntime.Task.Installing -> 0.29f
+        task != null -> 0.31f
+        else -> listOf(0.34f, 0.68f, 0.9f)[step]
+    }
+    reached[0] = maxOf(reached[0], wanted)
+    val progress by animateFloatAsState(reached[0], tween(600, easing = LunarisMotion.emphasized), label = "progress")
 
     BoxWithConstraints(Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }) {
         val density = LocalDensity.current
@@ -238,17 +261,30 @@ fun LaunchOverlay(request: LaunchRequest, onReveal: () -> Unit, onDone: () -> Un
             } else {
                 val labels = listOf(R.string.launch_preparing, R.string.launch_starting, R.string.launch_opening)
                 AnimatedContent(
-                    targetState = step,
+                    targetState = shown.takeIf { request.stage == WineRuntime.Stage.Preparing } ?: step,
                     transitionSpec = {
                         (fadeIn(tween(300)) + slideInVertically(tween(400)) { it / 2 }) togetherWith
                             (fadeOut(tween(250)) + slideOutVertically(tween(300)) { -it / 2 })
                     },
                     label = "step",
-                ) { s ->
-                    val label = if (downloading) {
-                        stringResource(R.string.launch_downloading, (request.download * 100).toInt())
-                    } else {
-                        stringResource(labels[s])
+                ) { line ->
+                    // A download or unpacking still on screen after it moved on shows as finished.
+                    fun percent(kind: String) = (100 * when {
+                        kind == "download" && task is WineRuntime.Task.Downloading && line == lineOf(task) -> task.done
+                        kind == "unpack" && task is WineRuntime.Task.Unpacking && line == lineOf(task) -> task.done
+                        else -> 1f
+                    }).toInt()
+                    val label = when {
+                        line is Int -> stringResource(labels[line])
+                        line is Pair<*, *> && line.first == "download" -> stringResource(R.string.launch_downloading, line.second as String, percent("download"))
+                        line is Pair<*, *> -> stringResource(R.string.launch_unpacking, line.second as String, percent("unpack"))
+                        line is WineRuntime.Task.Installing -> stringResource(R.string.launch_installing, line.name)
+                        line == WineRuntime.Task.CreatingPrefix -> stringResource(R.string.launch_prefix_create)
+                        line == WineRuntime.Task.LinkingEmulation -> stringResource(R.string.launch_prefix_emulation)
+                        line == WineRuntime.Task.RegisteringFonts -> stringResource(R.string.launch_prefix_fonts)
+                        line == WineRuntime.Task.WritingSettings -> stringResource(R.string.launch_prefix_settings)
+                        line == WineRuntime.Task.SystemFiles -> stringResource(R.string.launch_prefix_system)
+                        else -> stringResource(labels[0])
                     }
                     Text(label, style = LunarisType.body, color = Color(0xBFFFFFFF))
                 }

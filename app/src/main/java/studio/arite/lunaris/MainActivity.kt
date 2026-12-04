@@ -26,8 +26,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.lifecycle.lifecycleScope
 import studio.arite.lunaris.display.Compositor
 import studio.arite.lunaris.display.Departure
 import studio.arite.lunaris.display.DisplayActivity
@@ -56,6 +60,9 @@ import studio.arite.lunaris.ui.settings.Settings
 import studio.arite.lunaris.ui.settings.SettingsTarget
 import java.io.File
 import java.util.UUID
+
+/** How long a just-installed program waits for its icon before it opens anyway. */
+private const val ICON_WAIT_MS = 3000L
 
 class MainActivity : ComponentActivity() {
     private var launch by mutableStateOf<LaunchRequest?>(null)
@@ -95,6 +102,8 @@ class MainActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
         }
         Programs.load(this)
+        // An install the app didn't live to see the end of leaves a prefix no program owns.
+        if (savedInstanceState == null && installing == null) WineRuntime.forgetOthers(this, Programs.all.map { it.id })
         Links.watch(this)
         LauncherSettings.load(this)
         Compositor.windowReadyListener = { prefix ->
@@ -168,20 +177,44 @@ class MainActivity : ComponentActivity() {
                         },
                         onAdd = {
                             adding = false
+                            val justInstalled = installed != null
                             installed = null
                             Programs.add(it)
+                            // A program just installed opens straight away, as its installer offered,
+                            // once its icon is out of the exe.
+                            if (justInstalled) lifecycleScope.launch {
+                                val id = it.id
+                                withTimeoutOrNull(ICON_WAIT_MS) { snapshotFlow { Programs.all.firstOrNull { p -> p.id == id }?.icon }.first { icon -> icon != null } }
+                                Programs.all.firstOrNull { p -> p.id == id }?.let(::startCentered)
+                            }
                         },
                         onInstall = ::install,
                         onGrant = ::requestStorage,
                     )
-                    // When an installer is done, what it installed is offered to add.
+                    // When an installer is done, what it installed is offered to add. Whatever the
+                    // installer started at the end closes first: programs start properly from their icon.
                     LaunchedEffect(installing) {
                         val id = installing ?: return@LaunchedEffect
-                        snapshotFlow { WineRuntime.running[id] == true }.first { it }
-                        snapshotFlow { WineRuntime.running[id] == true }.first { !it }
+                        val request = launch?.takeIf { it.program.id == id }
+                        val started = snapshotFlow {
+                            when {
+                                WineRuntime.running[id] == true -> true
+                                request?.stage == WineRuntime.Stage.Failed -> false
+                                else -> null
+                            }
+                        }.filterNotNull().first()
+                        val finished = started && withContext(Dispatchers.IO) { WineRuntime.awaitInstall(this@MainActivity, id) }
+                        if (!finished) {
+                            installing = null
+                            installer = null
+                            WineRuntime.forget(this@MainActivity, id)
+                            return@LaunchedEffect
+                        }
                         val found = withContext(Dispatchers.IO) {
+                            WineRuntime.end(this@MainActivity, id)
                             ExeScanner.scanInstalled(this@MainActivity, WineRuntime.prefixOf(this@MainActivity, id))
                         }
+                        snapshotFlow { WineRuntime.running[id] == true }.first { !it }
                         installing = null
                         installer = null
                         installed = Installed(id, found)
@@ -252,6 +285,11 @@ class MainActivity : ComponentActivity() {
         installing = id
         val program = Program(id, installer.nameWithoutExtension, installer.path, null, Palette.forName(installer.name), maximized = false, icon = "")
         this.installer = program
+        startCentered(program)
+    }
+
+    /** Starts [program] as if from an icon in the middle of the screen. */
+    private fun startCentered(program: Program) {
         val metrics = resources.displayMetrics
         val size = 104 * metrics.density
         val center = androidx.compose.ui.geometry.Offset(metrics.widthPixels / 2f, metrics.heightPixels / 2f)
@@ -279,9 +317,10 @@ class MainActivity : ComponentActivity() {
         val drives = (LauncherSettings.drives + program.drives).associate { it.letter to File(it.path) }
         WineRuntime.launch(
             this, program.id, File(program.exe), args, scale, program.maximized, program.folder?.let(::File), drives,
-            recipe?.runtimes.orEmpty(),
+            // Programs added before their tuning existed still get what it says they need.
+            (recipe ?: Recipes.match(this, File(program.exe)))?.runtimes.orEmpty(),
             onStage = { stage -> runOnUiThread { request.stage = stage } },
-            onProgress = { done -> runOnUiThread { request.download = done } },
+            onTask = { task -> runOnUiThread { request.task = task } },
         )
     }
 

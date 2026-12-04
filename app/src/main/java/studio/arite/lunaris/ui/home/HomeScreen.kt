@@ -241,7 +241,8 @@ fun HomeScreen(
             ConfirmDialog(
                 title = program.name,
                 question = stringResource(R.string.remove_question),
-                body = stringResource(R.string.remove_body),
+                // A program an installer put into its prefix goes with the prefix.
+                body = stringResource(if ("/prefixes/${program.id}/drive_c/" in program.exe) R.string.remove_body_installed else R.string.remove_body),
                 confirm = stringResource(R.string.remove),
                 onCancel = { confirm = null },
                 onConfirm = {

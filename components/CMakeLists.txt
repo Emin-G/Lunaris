@@ -3,3 +3,4 @@ project(lunaris C ASM)
 
 add_subdirectory(compositor)
 add_subdirectory(audio)
+add_subdirectory(archive)

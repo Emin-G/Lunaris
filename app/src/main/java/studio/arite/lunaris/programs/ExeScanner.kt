@@ -12,7 +12,7 @@ object ExeScanner {
     private const val MAX_FOUND = 300
 
     /** Installers, updaters and helpers ship next to the main program but are rarely what users want. */
-    private val helper = Regex("unins|setup|install|update|crash|report|helper|vcredist|dxsetup|redist", RegexOption.IGNORE_CASE)
+    internal val helper = Regex("unins|setup|install|update|crash|report|helper|vcredist|dxsetup|redist", RegexOption.IGNORE_CASE)
 
     /** Folders Wine itself fills in Program Files, with stand-ins rather than anything installed. */
     private val wineOwn = setOf("common files", "internet explorer", "windows media player", "windows nt")

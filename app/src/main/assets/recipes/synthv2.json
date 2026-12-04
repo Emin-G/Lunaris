@@ -1,0 +1,10 @@
+{
+  "$schema": "recipe.schema.json",
+  "id": "synthv2",
+  "title": "Synthesizer V Studio 2",
+  "short": "SynthV",
+  "match": { "exe": ["synthv-studio.exe"] },
+  "palette": { "light": "#F48FB1", "dark": "#6D4BD1" },
+  "launch": { "deep": "#2B1045", "glow": "#FFE3F1", "streaks": ["#F06595", "#CC5DE8", "#845EF7"] },
+  "runtimes": ["webview2"]
+}
