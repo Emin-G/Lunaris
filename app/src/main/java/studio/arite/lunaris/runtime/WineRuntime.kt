@@ -165,7 +165,7 @@ object WineRuntime {
                 onStage(Stage.Preparing)
                 val webView2 = WebView2.ID in runtimes || usesWebView2(prefix, exe)
                 val webView2Folder = if (webView2) WebView2.install(app, onTask) else null
-                prepare(app, prefix, scale, mapped, runtimes, webView2Folder, onTask)
+                prepare(app, prefix, scale, mapped, runtimes - WebView2.ID, webView2Folder, onTask)
                 MsRuntimes.install(app, runtimes, prefix, onTask)
                 onTask(null)
                 onStage(Stage.Starting)

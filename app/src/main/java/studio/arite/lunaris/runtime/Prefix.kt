@@ -8,7 +8,7 @@ import java.util.Locale
 /** Brings the Wine prefix in line with Lunaris' settings: x86 emulation, DXVK, fonts and display scale. */
 internal object Prefix {
     /** Bump when what [registry] writes changes. */
-    private const val VERSION = 10
+    private const val VERSION = 11
 
     /** FEX's emulator DLL, which ARM64EC processes use for x86_64 code instead of Windows' xtajit64. */
     private const val X64_EMULATOR = "libarm64ecfex.dll"
@@ -31,6 +31,7 @@ internal object Prefix {
     private const val SYSTEM_LINK ="HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink"
     private const val REPLACEMENTS = "HKEY_CURRENT_USER\\Software\\Wine\\Fonts\\Replacements"
     private const val ENVIRONMENT = "HKEY_CURRENT_USER\\Environment"
+    private const val WEBVIEW2_POLICY = "HKEY_LOCAL_MACHINE\\Software\\Policies\\Microsoft\\Edge\\WebView2\\BrowserExecutableFolder"
     private const val WEBVIEW2_DEFAULTS = "HKEY_CURRENT_USER\\Software\\Wine\\AppDefaults\\msedgewebview2.exe"
 
     /** Fonts that fall back to the CJK font for characters they lack. */
@@ -194,16 +195,21 @@ internal object Prefix {
             }
             // WebView2 runs from its fixed-version folder and without Chromium's sandbox, whose
             // restricted processes can't start under Wine. Told it runs on Windows 10, it draws
-            // nothing but a white page.
+            // nothing but a white page. Newer loaders ignore the folder variable in elevated
+            // processes, which every Wine process is, and only follow the policy.
+            val folder = WebView2.WINDOWS_FOLDER.replace("\\", "\\\\")
             key(ENVIRONMENT)
             if (webView2) {
-                string("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", WebView2.WINDOWS_FOLDER.replace("\\", "\\\\"))
+                string("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", folder)
                 string("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--no-sandbox")
+                key(WEBVIEW2_POLICY)
+                string("*", folder)
                 key(WEBVIEW2_DEFAULTS)
                 string("Version", "win7")
             } else {
                 delete("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER")
                 delete("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+                append("\n[-$WEBVIEW2_POLICY]\n")
                 append("\n[-$WEBVIEW2_DEFAULTS]\n")
             }
             if (fonts != null) {
