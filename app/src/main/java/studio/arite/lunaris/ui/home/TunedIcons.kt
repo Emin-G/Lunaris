@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 object TunedIcons {
     fun of(recipe: String?): ImageVector? = when (recipe) {
         "mmd" -> mmd
+        "synthv2" -> synthv
         else -> null
     }
 
@@ -29,6 +30,13 @@ object TunedIcons {
     private fun ImageVector.Builder.dot(x: Float, y: Float, r: Float, color: Color) = addPath(
         pathData = addPathNodes("M${x - r} ${y}a$r $r 0 1 0 ${2 * r} 0a$r $r 0 1 0 ${-2 * r} 0Z"),
         fill = SolidColor(color),
+    )
+
+    /** A little sparkle in the top corner, for the cute of it. */
+    private fun ImageVector.Builder.sparkle() = addPath(
+        pathData = addPathNodes("M13 9.5Q13.5 12.5 16.5 13 13.5 13.5 13 16.5 12.5 13.5 9.5 13 12.5 12.5 13 9.5Z"),
+        fill = SolidColor(Color.White),
+        fillAlpha = 0.9f,
     )
 
     private val leafShade = Color(0xFF3FAE68)
@@ -55,11 +63,29 @@ object TunedIcons {
         // The cut end.
         dot(10.5f, 38.5f, 4.4f, stalkShade)
         dot(10.2f, 38.2f, 3.2f, Color(0xFFF6F8FD))
-        // A little sparkle, for the cute of it.
-        addPath(
-            pathData = addPathNodes("M13 9.5Q13.5 12.5 16.5 13 13.5 13.5 13 16.5 12.5 13.5 9.5 13 12.5 12.5 13 9.5Z"),
-            fill = SolidColor(Color.White),
-            fillAlpha = 0.9f,
+        sparkle()
+    }.build()
+
+    private val noteShade = Color(0xFFB79AF0)
+    private val blush = Color(0xFFFFE3F1)
+
+    /** Notes on a piano roll climbing up, and the sung pitch gliding through them into a vibrato. */
+    private val synthv: ImageVector = canvas().apply {
+        // The notes: a lilac underside with the white top over it, and a soft shine on each.
+        tube("M8.5 35.2H17.5M20.5 27.2H28.5M31.5 19.2H39.5", noteShade, 6.4f)
+        tube("M8.5 34H17.5M20.5 26H28.5M31.5 18H39.5", Color.White, 6f)
+        tube("M10 32.9H14.5M22 24.9H25.5M33 16.9H36.5", blush, 1.4f, alpha = 0.9f)
+        // The pitch, over its shadow.
+        tube(
+            "M7 28.6C11 28.6 15 28.6 17.6 26.4S20.6 20.6 24 20.6 28.4 20.6 30.4 17.6 33 12.6 34.6 12.6" +
+                "C35.6 12.6 36.2 13.6 37 13.6S38.4 11.6 39.4 11.6 40.6 12.8 41.4 12.8",
+            Color(0xFF7B3FC4), 3.4f, alpha = 0.45f,
         )
+        tube(
+            "M7 28C11 28 15 28 17.6 25.8S20.6 20 24 20 28.4 20 30.4 17 33 12 34.6 12" +
+                "C35.6 12 36.2 13 37 13S38.4 11 39.4 11 40.6 12.2 41.4 12.2",
+            Color(0xFFFFD6EA), 2.2f,
+        )
+        sparkle()
     }.build()
 }
