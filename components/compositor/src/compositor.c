@@ -33,6 +33,16 @@ struct viewport_state {
     int32_t dw, dh;
 };
 
+// A region as the client built it, rectangles added and taken away in turn: replaying them is all a
+// point test needs.
+struct region {
+    struct region_op {
+        int32_t x, y, w, h;
+        bool add;
+    } *ops;
+    int count;
+};
+
 struct surface {
     struct wl_resource *resource;
     struct wl_list link;
@@ -43,6 +53,8 @@ struct surface {
     int32_t pending_scale, scale;
     struct viewport_state pending_vp, vp;
     struct wl_resource *viewport;
+    struct region pending_input, input; // where it takes pointer input, unless everywhere
+    bool pending_input_all, input_all;
     struct wl_list pending_frames, frames;
     struct texture tex;
 
@@ -551,8 +563,36 @@ static void surface_frame(struct wl_client *client, struct wl_resource *r, uint3
     wl_list_insert(&s->pending_frames, wl_resource_get_link(cb));
 }
 
-static void surface_set_region(struct wl_client *client, struct wl_resource *r, struct wl_resource *region)
+static bool region_contains(const struct region *region, int32_t x, int32_t y)
 {
+    bool in = false;
+    for (int i = 0; i < region->count; i++) {
+        const struct region_op *op = &region->ops[i];
+        if (x >= op->x && y >= op->y && x < op->x + op->w && y < op->y + op->h) in = op->add;
+    }
+    return in;
+}
+
+static void region_copy(struct region *to, const struct region *from)
+{
+    struct region_op *ops = from->count ? malloc(from->count * sizeof *ops) : NULL;
+    if (from->count && !ops) return;
+    if (ops) memcpy(ops, from->ops, from->count * sizeof *ops);
+    free(to->ops);
+    to->ops = ops;
+    to->count = ops ? from->count : 0;
+}
+
+static void surface_set_opaque_region(struct wl_client *client, struct wl_resource *r, struct wl_resource *region)
+{
+}
+
+// Wine gives the surfaces it draws Vulkan and OpenGL into an empty one, so clicks reach the window below.
+static void surface_set_input_region(struct wl_client *client, struct wl_resource *r, struct wl_resource *region)
+{
+    struct surface *s = wl_resource_get_user_data(r);
+    s->pending_input_all = !region;
+    if (region) region_copy(&s->pending_input, wl_resource_get_user_data(region));
 }
 
 static void surface_commit(struct wl_client *client, struct wl_resource *r)
@@ -560,6 +600,8 @@ static void surface_commit(struct wl_client *client, struct wl_resource *r)
     struct surface *s = wl_resource_get_user_data(r);
     s->scale = s->pending_scale;
     s->vp = s->pending_vp;
+    s->input_all = s->pending_input_all;
+    if (!s->input_all) region_copy(&s->input, &s->pending_input);
     if (s->attached) {
         s->attached = false;
         if (s->buffer) {
@@ -607,8 +649,8 @@ static const struct wl_surface_interface surface_impl = {
     .attach = surface_attach,
     .damage = surface_damage,
     .frame = surface_frame,
-    .set_opaque_region = surface_set_region,
-    .set_input_region = surface_set_region,
+    .set_opaque_region = surface_set_opaque_region,
+    .set_input_region = surface_set_input_region,
     .commit = surface_commit,
     .set_buffer_transform = surface_set_buffer_transform,
     .set_buffer_scale = surface_set_buffer_scale,
@@ -648,6 +690,8 @@ static void surface_free(struct wl_resource *r)
     destroy_frames(&s->frames);
     renderer_release(&s->tex);
     wl_list_remove(&s->link);
+    free(s->pending_input.ops);
+    free(s->input.ops);
     free(s);
     schedule_repaint();
 }
@@ -667,6 +711,7 @@ static void compositor_create_surface(struct wl_client *client, struct wl_resour
     s->resource = res;
     s->scale = s->pending_scale = 1;
     s->vp.dw = s->pending_vp.dw = -1;
+    s->input_all = s->pending_input_all = true;
     s->buffer_destroy.notify = handle_buffer_destroy;
     wl_list_init(&s->pending_frames);
     wl_list_init(&s->frames);
@@ -676,9 +721,51 @@ static void compositor_create_surface(struct wl_client *client, struct wl_resour
     wl_resource_set_implementation(res, &surface_impl, s, surface_free);
 }
 
+static void region_change(struct wl_resource *r, int32_t x, int32_t y, int32_t w, int32_t h, bool add)
+{
+    struct region *region = wl_resource_get_user_data(r);
+    struct region_op *ops = realloc(region->ops, (region->count + 1) * sizeof *ops);
+    if (!ops) {
+        wl_resource_post_no_memory(r);
+        return;
+    }
+    ops[region->count++] = (struct region_op){ x, y, w, h, add };
+    region->ops = ops;
+}
+
+static void region_add(struct wl_client *client, struct wl_resource *r, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    region_change(r, x, y, w, h, true);
+}
+
+static void region_subtract(struct wl_client *client, struct wl_resource *r, int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    region_change(r, x, y, w, h, false);
+}
+
+static const struct wl_region_interface region_impl = {
+    .destroy = destroy_resource,
+    .add = region_add,
+    .subtract = region_subtract,
+};
+
+static void region_free(struct wl_resource *r)
+{
+    struct region *region = wl_resource_get_user_data(r);
+    free(region->ops);
+    free(region);
+}
+
 static void compositor_create_region(struct wl_client *client, struct wl_resource *r, uint32_t id)
 {
-    create_inert(client, &wl_region_interface, 1, id, NULL);
+    struct region *region = calloc(1, sizeof *region);
+    struct wl_resource *res = region ? wl_resource_create(client, &wl_region_interface, 1, id) : NULL;
+    if (!res) {
+        free(region);
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(res, &region_impl, region, region_free);
 }
 
 static const struct wl_compositor_interface compositor_impl = {
@@ -1207,7 +1294,8 @@ static struct surface *hit_tree(struct surface *s, int32_t x, int32_t y)
     }
     int32_t w, h;
     surface_size(s, &w, &h);
-    return comp.px >= x && comp.py >= y && comp.px < x + w && comp.py < y + h ? s : NULL;
+    if (comp.px < x || comp.py < y || comp.px >= x + w || comp.py >= y + h) return NULL;
+    return s->input_all || region_contains(&s->input, (int32_t)comp.px - x, (int32_t)comp.py - y) ? s : NULL;
 }
 
 static struct surface *hit_test(void)
