@@ -1,0 +1,158 @@
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -644,6 +644,7 @@
+     WM_WINE_SWAPCHAIN_DESTROY,
+     WM_WINE_SWAPCHAIN_INVALIDATE,
+     WM_WINE_SETPIXELFORMAT,
++    WM_WINE_IME_UPDATE,
+     WM_WINE_FIRST_DRIVER_MSG = 0x80001000,  /* range of messages reserved for the USER driver */
+     WM_WINE_CLIPCURSOR = 0x80001ff0, /* internal driver notification messages */
+     WM_WINE_SETCURSOR,
+--- a/dlls/win32u/spy.c
++++ b/dlls/win32u/spy.c
+@@ -1127,7 +1127,7 @@
+     "CCM_SETNOTIFYWINDOW"
+ };
+ 
+-#define SPY_MAX_WINEMSGNUM   (WM_WINE_SETPIXELFORMAT - WM_WINE_DESTROYWINDOW)
++#define SPY_MAX_WINEMSGNUM   (WM_WINE_IME_UPDATE - WM_WINE_DESTROYWINDOW)
+ static const char * const WINEMessageTypeNames[SPY_MAX_WINEMSGNUM + 1] =
+ {
+     "WM_WINE_DESTROYWINDOW",
+@@ -1148,6 +1148,7 @@
+     "WM_WINE_SWAPCHAIN_DESTROY",
+     "WM_WINE_SWAPCHAIN_INVALIDATE",
+     "WM_WINE_SETPIXELFORMAT",
++    "WM_WINE_IME_UPDATE",
+ };
+ 
+ #define SPY_MAX_WINE_DRIVER_MSGNUM (WM_WINE_SETCURSOR - WM_WINE_CLIPCURSOR)
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -112,6 +112,14 @@
+     ULONGLONG     lparam;
+ };
+ 
++/* lengths include the terminating null, 0 when there's no string */
++struct packed_ime_update
++{
++    UINT      comp_len;
++    UINT      result_len;
++    ULONGLONG __pad;
++};
++
+ /* the various structures that can be sent in messages, in platform-independent layout */
+ struct packed_CREATESTRUCTW
+ {
+@@ -290,6 +298,7 @@
+ C_ASSERT( sizeof(struct packed_MDICREATESTRUCTW) >= sizeof(MDICREATESTRUCTW) );
+ C_ASSERT( sizeof(struct packed_COMBOBOXINFO) >= sizeof(COMBOBOXINFO) );
+ C_ASSERT( sizeof(struct packed_hook_extra_info) >= sizeof(struct hook_extra_info) );
++C_ASSERT( sizeof(struct packed_ime_update) >= 2 * sizeof(WCHAR *) );
+ 
+ union packed_structs
+ {
+@@ -307,6 +316,7 @@
+     struct packed_MDICREATESTRUCTW mcs;
+     struct packed_COMBOBOXINFO cbi;
+     struct packed_hook_extra_info hook;
++    struct packed_ime_update ime;
+ };
+ 
+ /* description of the data fields that need to be packed along with a sent message */
+@@ -916,6 +926,21 @@
+         memcpy( &ps->hook, &h_extra, sizeof(h_extra) );
+         break;
+     }
++    case WM_WINE_IME_UPDATE:
++    {
++        WCHAR **strings = (WCHAR **)ps, *str = (WCHAR *)(&ps->ime + 1);
++        UINT comp_len, result_len;
++        if (size < sizeof(ps->ime)) return FALSE;
++        comp_len = ps->ime.comp_len;
++        result_len = ps->ime.result_len;
++        minsize = sizeof(ps->ime) + ((size_t)comp_len + result_len) * sizeof(WCHAR);
++        if (size < minsize) return FALSE;
++        if (comp_len && str[comp_len - 1]) return FALSE;
++        if (result_len && str[comp_len + result_len - 1]) return FALSE;
++        strings[0] = comp_len ? str : NULL;
++        strings[1] = result_len ? str + comp_len : NULL;
++        break;
++    }
+     case CB_GETCOMBOBOXINFO:
+     {
+         COMBOBOXINFO cbi = { sizeof(COMBOBOXINFO) };
+@@ -1285,6 +1310,17 @@
+         push_data( data, (LPVOID)h_extra->lparam, sizeof(MSLLHOOKSTRUCT) );
+         return 0;
+     }
++    case WM_WINE_IME_UPDATE:
++    {
++        WCHAR **strings = (WCHAR **)lparam;
++        data->ps.ime.comp_len = strings[0] ? lstrlenW( strings[0] ) + 1 : 0;
++        data->ps.ime.result_len = strings[1] ? lstrlenW( strings[1] ) + 1 : 0;
++        data->ps.ime.__pad = 0;
++        push_data( data, &data->ps.ime, sizeof(data->ps.ime) );
++        if (strings[0]) push_string( data, strings[0] );
++        if (strings[1]) push_string( data, strings[1] );
++        return 0;
++    }
+     case WM_NCPAINT:
+         if (wparam <= 1) return 0;
+         FIXME( "WM_NCPAINT hdc packing not supported yet\n" );
+@@ -2227,6 +2263,15 @@
+         if (!ime_hwnd || ime_hwnd == NtUserGetParent( hwnd )) return 0;
+         return send_message( ime_hwnd, WM_IME_NOTIFY, wparam, lparam );
+     }
++    case WM_WINE_IME_UPDATE:
++    {
++        /* The drivers switch only their own windows to an IME layout, and IME
++         * updates are dropped without one. */
++        HKL hkl = NtUserGetKeyboardLayout( 0 );
++        if ((HIWORD(hkl) & 0xf000) != 0xe000)
++            NtUserActivateKeyboardLayout( ULongToHandle( MAKELONG( LOWORD(hkl), 0xe001 ) ), 0 );
++        return ime_driver_call( hwnd, WINE_IME_POST_UPDATE, wparam, lparam, NULL );
++    }
+     case WM_WINE_WINDOW_STATE_CHANGED:
+     {
+         UINT state_cmd, swp_flags;
+--- a/dlls/win32u/imm.c
++++ b/dlls/win32u/imm.c
+@@ -439,6 +439,19 @@
+     return STATUS_SUCCESS;
+ }
+ 
++/* The focus may be in a child window of another process, such as a web view drawn by its
++ * browser. The input context and the pending updates belong to that process. */
++static HWND get_foreign_focus( HWND hwnd )
++{
++    GUITHREADINFO info = {.cbSize = sizeof(info)};
++    DWORD tid, pid;
++
++    if (!(tid = get_window_thread( hwnd, NULL ))) return NULL;
++    if (!NtUserGetGUIThreadInfo( tid, &info ) || !info.hwndFocus) return NULL;
++    if (!get_window_thread( info.hwndFocus, &pid ) || pid == GetCurrentProcessId()) return NULL;
++    return info.hwndFocus;
++}
++
+ static void post_ime_update( HWND hwnd, UINT cursor_pos, WCHAR **strings, struct ime_update **ret )
+ {
+     static UINT ime_update_count;
+@@ -447,10 +460,17 @@
+     UINT id = -1, comp_len, result_len, prev_result_len;
+     struct ime_update *update, *previous;
+     WCHAR *prev_result_str, *tmp;
++    HWND focus;
+ 
+     TRACE( "hwnd %p, cursor_pos %u - %u, comp_str %s, result_str %s\n", hwnd, LOWORD(cursor_pos),
+            HIWORD(cursor_pos), debugstr_w(comp_str), debugstr_w(result_str) );
+ 
++    if (!ret && (focus = get_foreign_focus( hwnd )))
++    {
++        send_notify_message( focus, WM_WINE_IME_UPDATE, cursor_pos, (LPARAM)strings, FALSE );
++        return;
++    }
++
+     comp_len = comp_str ? wcslen( comp_str ) + 1 : 0;
+     result_len = result_str ? wcslen( result_str ) + 1 : 0;
+ 
