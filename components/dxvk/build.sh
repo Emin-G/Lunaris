@@ -18,6 +18,9 @@ mkdir -p "$work/dl"
     https://github.com/doitsujin/dxvk.git "$src"
 [[ "$(git -C "$src" rev-parse HEAD)" == "$commit" ]] || { echo "DXVK commit mismatch" >&2; exit 1; }
 git -C "$src" submodule update --init --recursive --depth 1
+for p in "$(dirname "$0")"/patches/*.patch; do
+    git -C "$src" apply --reverse --check "$p" 2>/dev/null || git -C "$src" apply "$p"
+done
 
 rm -rf "$build" "$out"
 export PATH="$mingw/bin:$PATH"
