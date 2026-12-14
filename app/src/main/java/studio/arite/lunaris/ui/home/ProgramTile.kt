@@ -178,6 +178,7 @@ fun ProgramTile(
     /** The program's screen has just landed back in the icon: catch the light and settle. */
     glint: Boolean = false,
     onIconBounds: (Rect) -> Unit = {},
+    onIconPlaced: (LayoutCoordinates) -> Unit = {},
 ) {
     val shine = remember { Animatable(1f) }
     LaunchedEffect(glint) {
@@ -187,18 +188,13 @@ fun ProgramTile(
         shine.animateTo(1f, tween(1700, easing = FastOutSlowInEasing))
     }
     val presence = remember { Animatable(if (arriving) 0f else 1f) }
-    // The icon's place is only told once it has grown in: a launch or return aimed mid-arrival lands short.
-    val placed = remember { arrayOf<LayoutCoordinates?>(null) }
     LaunchedEffect(arriving, leaving) {
         when {
             leaving -> {
                 presence.animateTo(0f, tween(320, easing = LunarisMotion.accelerate))
                 onGone()
             }
-            presence.value < 1f -> {
-                presence.animateTo(1f, tween(420, easing = LunarisMotion.overshoot))
-                placed[0]?.takeIf { it.isAttached }?.let { onIconBounds(it.boundsInRoot()) }
-            }
+            presence.value < 1f -> presence.animateTo(1f, tween(420, easing = LunarisMotion.overshoot))
         }
     }
     val source = remember { MutableInteractionSource() }
@@ -268,8 +264,8 @@ fun ProgramTile(
             Modifier
                 .onGloballyPositioned {
                     bounds[0] = it.boundsInRoot()
-                    placed[0] = it
-                    if (!presence.isRunning && presence.value == 1f) onIconBounds(bounds[0])
+                    onIconBounds(bounds[0])
+                    onIconPlaced(it)
                 }
                 .graphicsLayer {
                     scaleX = iconScale

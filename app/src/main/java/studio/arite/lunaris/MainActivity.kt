@@ -21,6 +21,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -64,8 +66,8 @@ import java.util.UUID
 /** How long a just-installed program waits for its icon before it opens anyway. */
 private const val ICON_WAIT_MS = 3000L
 
-/** How long it then waits for its new tile to grow in and say where it is. */
-private const val ARRIVAL_WAIT_MS = 1500L
+/** How long it then waits for its new tile to grow in. */
+private const val SETTLE_WAIT_MS = 3000L
 
 class MainActivity : ComponentActivity() {
     private var launch by mutableStateOf<LaunchRequest?>(null)
@@ -85,6 +87,7 @@ class MainActivity : ComponentActivity() {
     private var glint by mutableStateOf<String?>(null)
     /** Where each program's icon sits on screen, for animations to and from it. */
     private val icons = HashMap<String, Rect>()
+    private val tiles = HashMap<String, LayoutCoordinates>()
 
     private class Returning(val program: Program, val frame: Bitmap, val icon: Rect) {
         /** The frame sits exactly on the icon: show the real icon beneath it as it fades. */
@@ -123,6 +126,7 @@ class MainActivity : ComponentActivity() {
                         onProgramSettings = { settings = SettingsTarget.ForProgram(it.id) },
                         onRemoved = {
                             WineRuntime.forget(this@MainActivity, it.id)
+                            tiles.remove(it.id)
                             ProgramIcons.delete(this@MainActivity, it.icon)
                         },
                         onQuit = { WineRuntime.stop(this@MainActivity, it.id) },
@@ -132,6 +136,7 @@ class MainActivity : ComponentActivity() {
                         glint = glint,
                         // Only where icons rest: while a program is up, the home screen is shrunk away.
                         onIconBounds = { id, rect -> if (launch == null && !away && returning == null) icons[id] = rect },
+                        onIconPlaced = { id, coordinates -> tiles[id] = coordinates },
                         receded = launch != null || away,
                         covered = adding || settings != null,
                         removeRequest = removeRequest,
@@ -188,9 +193,14 @@ class MainActivity : ComponentActivity() {
                             if (justInstalled) lifecycleScope.launch {
                                 val id = it.id
                                 withTimeoutOrNull(ICON_WAIT_MS) { snapshotFlow { Programs.all.firstOrNull { p -> p.id == id }?.icon }.first { icon -> icon != null } }
-                                // The new tile tells its place once it has grown in.
-                                withTimeoutOrNull(ARRIVAL_WAIT_MS) { while (icons[id] == null) delay(50) }
-                                Programs.all.firstOrNull { p -> p.id == id }?.let { p -> icons[id]?.let { start(p, it) } ?: startCentered(p) }
+                                // Its tile is measured once it has grown in.
+                                withTimeoutOrNull(SETTLE_WAIT_MS) { snapshotFlow { Programs.arrived == null && returning == null }.first { s -> s } }
+                                // Opened by hand meanwhile, or another program up: it stays as it is.
+                                if (launch != null || away || WineRuntime.running[id] == true) return@launch
+                                settings = null
+                                adding = false
+                                val icon = tiles[id]?.takeIf { c -> c.isAttached }?.boundsInRoot()
+                                Programs.all.firstOrNull { p -> p.id == id }?.let { p -> icon?.let { start(p, it) } ?: startCentered(p) }
                             }
                         },
                         onInstall = ::install,

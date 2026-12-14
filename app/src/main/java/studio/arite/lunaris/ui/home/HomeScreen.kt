@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -84,6 +85,7 @@ fun HomeScreen(
     /** The program whose icon just took its screen back. */
     glint: String? = null,
     onIconBounds: (String, Rect) -> Unit = { _, _ -> },
+    onIconPlaced: (String, LayoutCoordinates) -> Unit = { _, _ -> },
     /** Asks to remove a program from elsewhere, such as its settings: shows the same confirmation. */
     removeRequest: Program? = null,
     onRemoveRequestSeen: () -> Unit = {},
@@ -187,6 +189,7 @@ fun HomeScreen(
                                         running = running[program.id] == true,
                                         glint = glint == program.id,
                                         onIconBounds = { onIconBounds(program.id, it) },
+                                        onIconPlaced = { onIconPlaced(program.id, it) },
                                         onLaunch = { onLaunch(program, it) },
                                         onMenu = { if (program != installer) menu = MenuTarget(program, it) },
                                         onGone = {
