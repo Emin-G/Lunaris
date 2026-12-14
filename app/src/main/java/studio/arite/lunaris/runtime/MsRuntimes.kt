@@ -34,6 +34,13 @@ internal object MsRuntimes {
 
     private fun cached(context: Context, name: String) = File(dir(context), "$name.dll")
 
+    /** The DLLs Lunaris can fetch, by name, and where each is kept once it has been. */
+    fun known(context: Context): Map<String, File> = dlls.keys.associateWith { cached(context, it) }
+
+    fun remove(context: Context, name: String) {
+        if (name in dlls) cached(context, name).delete()
+    }
+
     /** Which of [names] still have to be downloaded. */
     fun missing(context: Context, names: List<String>): List<String> =
         names.filter { it in dlls && !cached(context, it).isFile }

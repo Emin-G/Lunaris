@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -69,14 +70,12 @@ import studio.arite.lunaris.programs.Programs
 import studio.arite.lunaris.programs.Drive
 import studio.arite.lunaris.programs.ExeIcon
 import studio.arite.lunaris.programs.ProgramIcons
-import studio.arite.lunaris.programs.Recipes
 import studio.arite.lunaris.programs.SharedStorage
 import studio.arite.lunaris.runtime.CjkFonts
 import studio.arite.lunaris.runtime.DisplayScale
 import studio.arite.lunaris.runtime.WineRuntime
 import studio.arite.lunaris.settings.ClockStyle
 import studio.arite.lunaris.settings.LauncherSettings
-import studio.arite.lunaris.settings.WebView2Build
 import studio.arite.lunaris.ui.home.ProgramIcon
 import studio.arite.lunaris.ui.home.TunedIcons
 import studio.arite.lunaris.ui.kit.Badge
@@ -120,14 +119,6 @@ private enum class Page(val title: Int, val icon: ImageVector) {
 private val launcherPages = listOf(Page.General, Page.Display, Page.Input, Page.Components, Page.About)
 private val programPages = listOf(Page.General, Page.Display, Page.Components, Page.Manage)
 
-/** The components Lunaris runs programs with, until they are downloaded and versioned in the app. */
-private val components = listOf(
-    Triple("Wine", R.string.component_wine, "11.23"),
-    Triple("FEX", R.string.component_fex, "2611.1"),
-    Triple("DXVK", R.string.component_dxvk, "3.2"),
-    Triple("Mesa Turnip", R.string.component_turnip, "26.3.1"),
-)
-
 @Composable
 fun BoxScope.Settings(target: SettingsTarget?, onDismiss: () -> Unit, onRemove: (Program) -> Unit) {
     // Keep showing what was open while the window animates away.
@@ -136,12 +127,15 @@ fun BoxScope.Settings(target: SettingsTarget?, onDismiss: () -> Unit, onRemove: 
     val program = (shown as? SettingsTarget.ForProgram)?.let { t -> Programs.all.firstOrNull { it.id == t.id } }
     val pages = if (program != null) programPages else launcherPages
     var page by remember { mutableStateOf(Page.General) }
+    // The components group open on the components page, if any.
+    var group by remember { mutableStateOf<ComponentGroup?>(null) }
     // A folder being chosen as a drive: for the launcher (""), or for a program by id.
     var picking by remember { mutableStateOf<String?>(null) }
     var pickDir by remember { mutableStateOf<File?>(null) }
     LaunchedEffect(target) {
         if (target != null) {
             page = Page.General
+            group = null
             picking = null
         }
     }
@@ -181,7 +175,7 @@ fun BoxScope.Settings(target: SettingsTarget?, onDismiss: () -> Unit, onRemove: 
                 }
             },
         ) {
-            pages.forEach { p -> NavItem(p.icon, stringResource(p.title), selected = p == page, onClick = { page = p }) }
+            pages.forEach { p -> NavItem(p.icon, stringResource(p.title), selected = p == page, onClick = { page = p; group = null }) }
         }
         Column(Modifier.weight(1f).fillMaxHeight()) {
             val pickFor = picking
@@ -208,17 +202,31 @@ fun BoxScope.Settings(target: SettingsTarget?, onDismiss: () -> Unit, onRemove: 
                 ) { FolderBrowser(volumes, pickDir, stringResource(R.string.drives_pick_title), onOpen = { pickDir = it }) }
                 return@Column
             }
+            val open = group.takeIf { page == Page.Components }
             ModalPane(
-                header = { Text(stringResource(page.title), style = LunarisType.title, color = Color.White) },
+                header = {
+                    if (open != null) {
+                        Box(
+                            Modifier
+                                .padding(end = 12.dp)
+                                .size(40.dp)
+                                .background(Color(0x12FFFFFF), CircleShape)
+                                .clickable(remember { MutableInteractionSource() }, null, role = Role.Button, onClick = { group = null }),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(LunarisIcons.Back, stringResource(R.string.back), Modifier.size(18.dp), tint = Color.White) }
+                    }
+                    Text(stringResource(open?.title ?: page.title), style = LunarisType.title, color = Color.White)
+                },
                 onClose = onDismiss,
             ) {
                 AnimatedContent(
-                    targetState = page to program?.id,
+                    targetState = Triple(page, program?.id, open),
                     transitionSpec = { (fadeIn(tween(280)) + slideInVertically(tween(380)) { it / 30 }) togetherWith fadeOut(tween(120)) },
                     label = "page",
-                ) { (p, _) ->
+                ) { (p, _, g) ->
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 30.dp)) {
-                        if (program != null) ProgramPage(p, program, onRemove, onPick) else LauncherPage(p, onPick)
+                        val openGroup: (ComponentGroup) -> Unit = { group = it }
+                        if (program != null) ProgramPage(p, program, g, openGroup, onRemove, onPick) else LauncherPage(p, g, openGroup, onPick)
                     }
                 }
             }
@@ -243,7 +251,7 @@ fun BoxScope.Settings(target: SettingsTarget?, onDismiss: () -> Unit, onRemove: 
 }
 
 @Composable
-private fun ColumnScope.LauncherPage(page: Page, onPick: (String) -> Unit) {
+private fun ColumnScope.LauncherPage(page: Page, group: ComponentGroup?, onOpen: (ComponentGroup) -> Unit, onPick: (String) -> Unit) {
     val context = LocalContext.current
     when (page) {
         Page.General -> {
@@ -315,7 +323,7 @@ private fun ColumnScope.LauncherPage(page: Page, onPick: (String) -> Unit) {
                 }
             }
         }
-        Page.Components -> ComponentsPage(program = null)
+        Page.Components -> ComponentsPage(null, group, onOpen)
         Page.About -> {
             SectionLabel(stringResource(R.string.app_name))
             Card {
@@ -332,7 +340,7 @@ private fun ColumnScope.LauncherPage(page: Page, onPick: (String) -> Unit) {
 }
 
 @Composable
-private fun ColumnScope.ProgramPage(page: Page, program: Program, onRemove: (Program) -> Unit, onPick: (String) -> Unit) {
+private fun ColumnScope.ProgramPage(page: Page, program: Program, group: ComponentGroup?, onOpen: (ComponentGroup) -> Unit, onRemove: (Program) -> Unit, onPick: (String) -> Unit) {
     val context = LocalContext.current
     when (page) {
         Page.General -> {
@@ -390,7 +398,7 @@ private fun ColumnScope.ProgramPage(page: Page, program: Program, onRemove: (Pro
                 }
             }
         }
-        Page.Components -> ComponentsPage(program)
+        Page.Components -> ComponentsPage(program, group, onOpen)
         Page.Manage -> {
             SectionLabel(stringResource(R.string.program_wine))
             var armed by remember(program.id) { mutableStateOf(false) }
@@ -422,50 +430,6 @@ private fun ColumnScope.ProgramPage(page: Page, program: Program, onRemove: (Pro
             }
         }
         else -> Unit
-    }
-}
-
-@Composable
-private fun ColumnScope.ComponentsPage(program: Program?) {
-    SectionLabel(stringResource(R.string.components_installed))
-    Card {
-        components.forEachIndexed { i, (name, role, version) ->
-            CardRow(name, stringResource(role), divider = i > 0) {
-                Text(version, style = LunarisType.body, color = Color(0xFFD6DEFA))
-            }
-        }
-    }
-    SectionLabel(stringResource(R.string.components_versions))
-    Card {
-        CardRow(
-            stringResource(if (program != null) R.string.components_program else R.string.components_manage),
-            stringResource(if (program != null) R.string.components_program_note else R.string.components_manage_note),
-        ) { Badge(stringResource(R.string.soon)) }
-    }
-    // A program sees the choice only if it gets WebView2, or once had a build picked that it can go back from.
-    val context = LocalContext.current
-    val shown by produceState(program == null || program.webView2 != null, program?.id) {
-        if (program != null && !value) value = withContext(Dispatchers.IO) {
-            val recipe = Recipes.byId(context, program.recipe) ?: Recipes.match(context, File(program.exe))
-            WineRuntime.getsWebView2(context, program.id, File(program.exe), recipe?.runtimes.orEmpty())
-        }
-    }
-    if (!shown) return
-    SectionLabel("WebView2")
-    Card {
-        CardRow(stringResource(R.string.webview2_build), stringResource(R.string.webview2_build_note)) {
-            val builds = listOf<Choice<WebView2Build?>>(Choice(WebView2Build.Arm64, "ARM64"), Choice(WebView2Build.X64, "x64"))
-            if (program == null) {
-                Dropdown<WebView2Build?>(LauncherSettings.webView2, builds, { it?.let(LauncherSettings::setWebView2) })
-            } else {
-                val launcher = builds.first { it.value == LauncherSettings.webView2 }.label
-                Dropdown(
-                    program.webView2,
-                    listOf<Choice<WebView2Build?>>(Choice(null, stringResource(R.string.webview2_follow, launcher))) + builds,
-                    { Programs.update(program.copy(webView2 = it)) },
-                )
-            }
-        }
     }
 }
 

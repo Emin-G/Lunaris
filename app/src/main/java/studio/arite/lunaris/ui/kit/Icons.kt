@@ -30,6 +30,8 @@ object LunarisIcons {
     val Recipe = line("M7 3h7l4 4v14H7zM14 3v4h4M10 13l2 2 3-4")
     val Drive = line("M4 7h16v10H4zM8 14h.01")
     val Back = line("M15 6l-6 6 6 6")
+    val Globe = line("M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM3.5 9h17M3.5 15h17M12 3c-2.5 2.6-3.5 5.6-3.5 9s1 6.4 3.5 9M12 3c2.5 2.6 3.5 5.6 3.5 9s-1 6.4-3.5 9")
+    val Tiles = line("M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z")
 
     private fun line(path: String): ImageVector = ImageVector.Builder(
         defaultWidth = 24.dp,

@@ -35,4 +35,15 @@ internal object Components {
         }
         return target
     }
+
+    /** Deletes [id] [version] at once, by moving it aside first; programs fetch it again when they need it. */
+    fun remove(context: Context, id: String, version: String) {
+        val target = folder(context, id, version)
+        if (!target.isDirectory) return
+        val trash = File(File(context.filesDir, DIR), "$STAGING/$id-$version-removed")
+        trash.deleteRecursively()
+        trash.parentFile?.mkdirs()
+        if (!target.renameTo(trash)) throw IOException("cannot remove $id $version")
+        trash.deleteRecursively()
+    }
 }

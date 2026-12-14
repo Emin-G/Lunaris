@@ -58,6 +58,8 @@ internal object WebView2 {
         listOf(it.toByteArray(Charsets.US_ASCII), it.toByteArray(Charsets.UTF_16LE))
     }
 
+    fun remove(context: Context, build: WebView2Build) = Components.remove(context, ID, version(build))
+
     fun folder(context: Context, build: WebView2Build): File? = Components.folder(context, ID, version(build)).takeIf { it.isDirectory }
 
     /** Fetches and unpacks the runtime unless it is installed. Blocks, telling [onTask] how far it got. */
