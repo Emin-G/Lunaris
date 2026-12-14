@@ -1,0 +1,86 @@
+Report Vulkan surface extents in the DPI of the thread that created the surface, as GetClientRect
+gave them to it, whichever thread asks later. The window DPI differs once a process becomes DPI
+aware after creating its window (DXVK d3d9 calls SetProcessDPIAware), and the thread DPI differs
+while a window procedure runs: a program presenting from its window procedure (MMD) and DXVK
+presenting from its own thread otherwise disagree on the size every frame.
+
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -142,6 +142,7 @@
+     struct vulkan_surface obj;
+     struct client_surface *client;
+     HWND hwnd;
++    UINT dpi;
+ };
+ 
+ static struct surface *surface_from_handle( VkSurfaceKHR handle )
+@@ -1550,6 +1551,11 @@
+ 
+     if (!(surface = calloc( 1, sizeof(*surface) ))) return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
++    /* Sizes are reported as GetClientRect gives them to the creator, from whichever thread asks:
++     * the window DPI differs once a process becomes DPI aware after creating its window (DXVK
++     * d3d9 does), and so does the thread DPI while a window procedure runs. */
++    surface->dpi = get_thread_dpi();
++
+     /* Windows allows surfaces to be created with no HWND, they return VK_ERROR_SURFACE_LOST_KHR later */
+     if (!(surface->hwnd = create_info->hwnd))
+     {
+@@ -1606,9 +1612,10 @@
+     free( surface );
+ }
+ 
+-static BOOL get_surface_rect( HWND hwnd, RECT *rect, BOOL raw )
++static BOOL get_surface_rect( const struct surface *surface, RECT *rect, BOOL raw )
+ {
+-    UINT dpi = get_dpi_for_window( hwnd );
++    HWND hwnd = surface->hwnd;
++    UINT dpi = raw ? get_dpi_for_window( hwnd ) : surface->dpi;
+ 
+     if (!get_present_rect( hwnd, rect, dpi ) && !get_client_rect( hwnd, rect, dpi )) return FALSE;
+     if (raw)
+@@ -1637,7 +1644,7 @@
+ 
+     /* Update the image extents to match what the Win32 WSI would provide. */
+     /* FIXME: handle DPI scaling, somehow */
+-    get_surface_rect( surface->hwnd, &client_rect, FALSE );
++    get_surface_rect( surface, &client_rect, FALSE );
+     capabilities->minImageExtent.width = client_rect.right - client_rect.left;
+     capabilities->minImageExtent.height = client_rect.bottom - client_rect.top;
+     capabilities->maxImageExtent.width = client_rect.right - client_rect.left;
+@@ -1923,7 +1930,7 @@
+      * display mode change emulation), MoltenVK's vkQueuePresentKHR returns VK_SUBOPTIMAL_KHR.
+      * Create the swapchain with VkSwapchainPresentScalingCreateInfoEXT to avoid this.
+      */
+-    if (get_surface_rect( surface->hwnd, &client_rect, TRUE ) &&
++    if (get_surface_rect( surface, &client_rect, TRUE ) &&
+         !extents_equals( &create_info_host.imageExtent, &client_rect ) &&
+         instance->extensions.has_VK_EXT_surface_maintenance1 &&
+         physical_device->extensions.has_VK_KHR_swapchain_maintenance1)
+@@ -1982,7 +1989,7 @@
+     acquire_info_host.fence = fence ? fence->host.fence : 0;
+     res = device->p_vkAcquireNextImage2KHR( device->host.device, &acquire_info_host, image_index );
+ 
+-    if (!res && get_surface_rect( surface->hwnd, &client_rect, FALSE ) &&
++    if (!res && get_surface_rect( surface, &client_rect, FALSE ) &&
+         !extents_equals( &swapchain->extents, &client_rect ))
+     {
+         WARN( "Swapchain size %dx%d does not match client rect %s, returning VK_SUBOPTIMAL_KHR\n",
+@@ -2008,7 +2015,7 @@
+                                               semaphore ? semaphore->host.semaphore : 0, fence ? fence->host.fence : 0,
+                                               image_index );
+ 
+-    if (!res && get_surface_rect( surface->hwnd, &client_rect, FALSE ) &&
++    if (!res && get_surface_rect( surface, &client_rect, FALSE ) &&
+         !extents_equals( &swapchain->extents, &client_rect ))
+     {
+         WARN( "Swapchain size %dx%d does not match client rect %s, returning VK_SUBOPTIMAL_KHR\n",
+@@ -2069,7 +2076,7 @@
+         client_surface_present( surface->client );
+ 
+         if (swapchain_res < VK_SUCCESS) continue;
+-        if (!get_surface_rect( surface->hwnd, &client_rect, FALSE ))
++        if (!get_surface_rect( surface, &client_rect, FALSE ))
+         {
+             WARN( "Swapchain window %p is invalid, returning VK_ERROR_OUT_OF_DATE_KHR\n", surface->hwnd );
+             if (present_info->pResults) present_info->pResults[i] = VK_ERROR_OUT_OF_DATE_KHR;
