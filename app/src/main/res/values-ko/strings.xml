@@ -114,6 +114,9 @@
     <string name="components_manage_note">자동, 프리셋, 직접 선택으로 버전을 고를 수 있어요</string>
     <string name="components_program">이 프로그램의 구성 요소</string>
     <string name="components_program_note">지금은 전체 설정과 같은 버전을 써요</string>
+    <string name="webview2_build">브라우저 빌드</string>
+    <string name="webview2_build_note">ARM64가 더 빨라요. x64는 에뮬레이션으로 도는 대체용이에요. 다음에 프로그램을 켤 때 적용되고, 없으면 내려받아요</string>
+    <string name="webview2_follow">전체 설정 (%1$s)</string>
     <string name="about_version">버전</string>
     <string name="about_license">라이선스</string>
     <string name="about_source">소스 코드</string>

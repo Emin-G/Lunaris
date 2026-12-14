@@ -18,6 +18,7 @@ import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 import studio.arite.lunaris.programs.ExeScanner
+import studio.arite.lunaris.settings.WebView2Build
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -137,7 +138,7 @@ object WineRuntime {
      */
     fun launch(
         context: Context, programId: String, exe: File, args: List<String>, scale: Int, maximized: Boolean,
-        root: File?, drives: Map<Char, File>, runtimes: List<String>,
+        root: File?, drives: Map<Char, File>, runtimes: List<String>, webView2Build: WebView2Build,
         onStage: (Stage) -> Unit, onTask: (Task?) -> Unit,
     ) {
         val app = context.applicationContext
@@ -163,8 +164,8 @@ object WineRuntime {
         worker.execute {
             try {
                 onStage(Stage.Preparing)
-                val webView2 = WebView2.ID in runtimes || usesWebView2(prefix, exe)
-                val webView2Folder = if (webView2) WebView2.install(app, onTask) else null
+                val webView2 = getsWebView2(app, programId, exe, runtimes)
+                val webView2Folder = if (webView2) WebView2.install(app, webView2Build, onTask) else null
                 prepare(app, prefix, scale, mapped, runtimes - WebView2.ID, webView2Folder, onTask)
                 MsRuntimes.install(app, runtimes, prefix, onTask)
                 onTask(null)
@@ -332,6 +333,10 @@ object WineRuntime {
     }
 
     /** Whether [exe] loads WebView2, remembered in its prefix until the exe changes. */
+    /** Whether a home-screen program gets WebView2 when it starts. The first answer for an exe reads all of it. */
+    fun getsWebView2(context: Context, programId: String, exe: File, runtimes: List<String>): Boolean =
+        WebView2.ID in runtimes || usesWebView2(prefixOf(context, programId), exe)
+
     private fun usesWebView2(prefix: File, exe: File): Boolean {
         val cache = File(prefix, ".webview2")
         val key = "${exe.path}\n${exe.length()}\n${exe.lastModified()}"

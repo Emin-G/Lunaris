@@ -69,12 +69,14 @@ import studio.arite.lunaris.programs.Programs
 import studio.arite.lunaris.programs.Drive
 import studio.arite.lunaris.programs.ExeIcon
 import studio.arite.lunaris.programs.ProgramIcons
+import studio.arite.lunaris.programs.Recipes
 import studio.arite.lunaris.programs.SharedStorage
 import studio.arite.lunaris.runtime.CjkFonts
 import studio.arite.lunaris.runtime.DisplayScale
 import studio.arite.lunaris.runtime.WineRuntime
 import studio.arite.lunaris.settings.ClockStyle
 import studio.arite.lunaris.settings.LauncherSettings
+import studio.arite.lunaris.settings.WebView2Build
 import studio.arite.lunaris.ui.home.ProgramIcon
 import studio.arite.lunaris.ui.home.TunedIcons
 import studio.arite.lunaris.ui.kit.Badge
@@ -313,7 +315,7 @@ private fun ColumnScope.LauncherPage(page: Page, onPick: (String) -> Unit) {
                 }
             }
         }
-        Page.Components -> ComponentsPage(program = false)
+        Page.Components -> ComponentsPage(program = null)
         Page.About -> {
             SectionLabel(stringResource(R.string.app_name))
             Card {
@@ -388,7 +390,7 @@ private fun ColumnScope.ProgramPage(page: Page, program: Program, onRemove: (Pro
                 }
             }
         }
-        Page.Components -> ComponentsPage(program = true)
+        Page.Components -> ComponentsPage(program)
         Page.Manage -> {
             SectionLabel(stringResource(R.string.program_wine))
             var armed by remember(program.id) { mutableStateOf(false) }
@@ -424,7 +426,7 @@ private fun ColumnScope.ProgramPage(page: Page, program: Program, onRemove: (Pro
 }
 
 @Composable
-private fun ColumnScope.ComponentsPage(program: Boolean) {
+private fun ColumnScope.ComponentsPage(program: Program?) {
     SectionLabel(stringResource(R.string.components_installed))
     Card {
         components.forEachIndexed { i, (name, role, version) ->
@@ -436,9 +438,34 @@ private fun ColumnScope.ComponentsPage(program: Boolean) {
     SectionLabel(stringResource(R.string.components_versions))
     Card {
         CardRow(
-            stringResource(if (program) R.string.components_program else R.string.components_manage),
-            stringResource(if (program) R.string.components_program_note else R.string.components_manage_note),
+            stringResource(if (program != null) R.string.components_program else R.string.components_manage),
+            stringResource(if (program != null) R.string.components_program_note else R.string.components_manage_note),
         ) { Badge(stringResource(R.string.soon)) }
+    }
+    // A program sees the choice only if it gets WebView2, or once had a build picked that it can go back from.
+    val context = LocalContext.current
+    val shown by produceState(program == null || program.webView2 != null, program?.id) {
+        if (program != null && !value) value = withContext(Dispatchers.IO) {
+            val recipe = Recipes.byId(context, program.recipe) ?: Recipes.match(context, File(program.exe))
+            WineRuntime.getsWebView2(context, program.id, File(program.exe), recipe?.runtimes.orEmpty())
+        }
+    }
+    if (!shown) return
+    SectionLabel("WebView2")
+    Card {
+        CardRow(stringResource(R.string.webview2_build), stringResource(R.string.webview2_build_note)) {
+            val builds = listOf<Choice<WebView2Build?>>(Choice(WebView2Build.Arm64, "ARM64"), Choice(WebView2Build.X64, "x64"))
+            if (program == null) {
+                Dropdown<WebView2Build?>(LauncherSettings.webView2, builds, { it?.let(LauncherSettings::setWebView2) })
+            } else {
+                val launcher = builds.first { it.value == LauncherSettings.webView2 }.label
+                Dropdown(
+                    program.webView2,
+                    listOf<Choice<WebView2Build?>>(Choice(null, stringResource(R.string.webview2_follow, launcher))) + builds,
+                    { Programs.update(program.copy(webView2 = it)) },
+                )
+            }
+        }
     }
 }
 

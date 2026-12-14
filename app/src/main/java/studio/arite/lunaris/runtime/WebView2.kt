@@ -2,7 +2,7 @@ package studio.arite.lunaris.runtime
 
 import android.content.Context
 import android.util.Log
-import studio.arite.lunaris.BuildConfig
+import studio.arite.lunaris.settings.WebView2Build
 import java.io.File
 import java.io.IOException
 
@@ -39,12 +39,12 @@ internal object WebView2 {
         ),
     )
 
-    /** x64 until the ARM64 build has proven itself; debug builds can pick it in files/webview2-arch. */
-    private fun arch(context: Context): String =
-        File(context.filesDir, "webview2-arch").takeIf { BuildConfig.DEBUG && it.isFile }?.readText()?.trim()
-            ?.takeIf { it in installers } ?: "x64"
+    private fun arch(build: WebView2Build) = when (build) {
+        WebView2Build.Arm64 -> "arm64"
+        WebView2Build.X64 -> "x64"
+    }
 
-    private fun version(context: Context) = "$VERSION-${arch(context)}"
+    private fun version(build: WebView2Build) = "$VERSION-${arch(build)}"
 
     /** The installer carries the whole Edge browser; these parts only the browser uses. */
     private val browserOnly = setOf(
@@ -58,15 +58,15 @@ internal object WebView2 {
         listOf(it.toByteArray(Charsets.US_ASCII), it.toByteArray(Charsets.UTF_16LE))
     }
 
-    fun folder(context: Context): File? = Components.folder(context, ID, version(context)).takeIf { it.isDirectory }
+    fun folder(context: Context, build: WebView2Build): File? = Components.folder(context, ID, version(build)).takeIf { it.isDirectory }
 
     /** Fetches and unpacks the runtime unless it is installed. Blocks, telling [onTask] how far it got. */
-    fun install(context: Context, onTask: (WineRuntime.Task?) -> Unit): File {
-        folder(context)?.let { return it }
+    fun install(context: Context, build: WebView2Build, onTask: (WineRuntime.Task?) -> Unit): File {
+        folder(context, build)?.let { return it }
         val work = File(context.cacheDir, "webview2").apply { deleteRecursively(); mkdirs() }
         try {
             val download = File(work, "installer.exe")
-            Downloads.fetch(installers.getValue(arch(context)), download) { onTask(WineRuntime.Task.Downloading(NAME, it)) }
+            Downloads.fetch(installers.getValue(arch(build)), download) { onTask(WineRuntime.Task.Downloading(NAME, it)) }
             // installer.exe: a program with a tar of updater files and the Edge package, itself a
             // self-extracting 7z holding MSEDGE.7z, which holds Chrome-bin\<version>. Decompressing
             // the package takes most of the time.
@@ -85,7 +85,7 @@ internal object WebView2 {
                 throw IOException("WebView2 $VERSION isn't where the package should have it")
             }
             onTask(WineRuntime.Task.Installing(NAME))
-            return Components.install(context, ID, version(context)) { staging ->
+            return Components.install(context, ID, version(build)) { staging ->
                 runtime.listFiles().orEmpty().filter { it.name !in browserOnly }.forEach {
                     if (!it.renameTo(File(staging, it.name))) throw IOException("cannot move ${it.name}")
                 }

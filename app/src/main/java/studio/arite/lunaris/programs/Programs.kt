@@ -10,6 +10,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import org.json.JSONArray
 import org.json.JSONObject
+import studio.arite.lunaris.settings.WebView2Build
 import java.io.File
 import kotlin.math.abs
 
@@ -41,6 +42,8 @@ data class Program(
     val args: String = "",
     /** Display scale in percent for this program alone; null follows the launcher's. */
     val scale: Int? = null,
+    /** WebView2 build for this program alone; null follows the launcher's. */
+    val webView2: WebView2Build? = null,
     /** Asks the program to open its first window maximised, like a shortcut set to run maximised. */
     val maximized: Boolean = true,
     /** The folder chosen when adding, seen by Windows as drive D:; null means the exe's own folder. */
@@ -118,6 +121,7 @@ object Programs {
                 palette = Palette(Color(o.getInt("light")), Color(o.getInt("dark"))),
                 args = o.optString("args"),
                 scale = if (o.has("scale")) o.getInt("scale") else null,
+                webView2 = runCatching { WebView2Build.valueOf(o.getString("webview2")) }.getOrNull(),
                 maximized = o.optBoolean("maximized", true),
                 folder = o.optString("folder").ifEmpty { null },
                 icon = if (o.has("icon")) o.getString("icon") else null,
@@ -157,6 +161,7 @@ object Programs {
                 put("dark", p.palette.dark.toArgb())
                 if (p.args.isNotEmpty()) put("args", p.args)
                 p.scale?.let { put("scale", it) }
+                p.webView2?.let { put("webview2", it.name) }
                 put("maximized", p.maximized)
                 p.folder?.let { put("folder", it) }
                 p.icon?.let { put("icon", it) }

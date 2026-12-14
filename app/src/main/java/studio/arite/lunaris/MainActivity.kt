@@ -319,6 +319,7 @@ class MainActivity : ComponentActivity() {
             this, program.id, File(program.exe), args, scale, program.maximized, program.folder?.let(::File), drives,
             // Programs added before their tuning existed still get what it says they need.
             (recipe ?: Recipes.match(this, File(program.exe)))?.runtimes.orEmpty(),
+            program.webView2 ?: LauncherSettings.webView2,
             onStage = { stage -> runOnUiThread { request.stage = stage } },
             onTask = { task -> runOnUiThread { request.task = task } },
         )

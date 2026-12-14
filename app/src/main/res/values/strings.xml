@@ -116,6 +116,9 @@
     <string name="components_manage_note">Choose automatic, preset or your own versions</string>
     <string name="components_program">This program\'s components</string>
     <string name="components_program_note">Uses the same versions as the launcher for now</string>
+    <string name="webview2_build">Browser build</string>
+    <string name="webview2_build_note">ARM64 is faster. x64 runs emulated, as a fallback. Applies the next time a program starts, downloading it if needed</string>
+    <string name="webview2_follow">Launcher\'s (%1$s)</string>
     <string name="about_version">Version</string>
     <string name="about_license">License</string>
     <string name="about_source">Source code</string>

@@ -9,6 +9,9 @@ import studio.arite.lunaris.programs.Drive
 /** Light needs a font with thin weights; the system font has none, so it waits for a bundled one. */
 enum class ClockStyle { Bold, Wide, Light }
 
+/** ARM64 runs the browser natively; x64 runs it emulated and stays as a fallback. */
+enum class WebView2Build { Arm64, X64 }
+
 /** The launcher's own preferences, observable from Compose and kept in SharedPreferences. */
 object LauncherSettings {
     private lateinit var prefs: SharedPreferences
@@ -21,6 +24,7 @@ object LauncherSettings {
     private val autoKeyboardState = mutableStateOf(true)
     private val holdState = mutableStateOf(true)
     private val drivesState = mutableStateOf<List<Drive>>(emptyList())
+    private val webView2State = mutableStateOf(WebView2Build.Arm64)
 
     val sky: String get() = skyState.value
     val clock: Boolean get() = clockState.value
@@ -32,6 +36,7 @@ object LauncherSettings {
     val holdForRightClick: Boolean get() = holdState.value
     /** Folders every program sees as drives. */
     val drives: List<Drive> get() = drivesState.value
+    val webView2: WebView2Build get() = webView2State.value
 
     fun load(context: Context) {
         if (::prefs.isInitialized) return
@@ -45,6 +50,7 @@ object LauncherSettings {
         autoKeyboardState.value = prefs.getBoolean("auto_keyboard", autoKeyboard)
         holdState.value = prefs.getBoolean("hold_right_click", holdForRightClick)
         drivesState.value = runCatching { Drive.fromJson(JSONArray(prefs.getString("drives", "[]"))) }.getOrDefault(emptyList())
+        webView2State.value = runCatching { WebView2Build.valueOf(prefs.getString("webview2", null)!!) }.getOrDefault(webView2)
     }
 
     fun setSky(value: String) { skyState.value = value; prefs.edit().putString("sky", value).apply() }
@@ -54,5 +60,6 @@ object LauncherSettings {
     fun setMoon(value: Boolean) { moonState.value = value; prefs.edit().putBoolean("moon", value).apply() }
     fun setAutoKeyboard(value: Boolean) { autoKeyboardState.value = value; prefs.edit().putBoolean("auto_keyboard", value).apply() }
     fun setHoldForRightClick(value: Boolean) { holdState.value = value; prefs.edit().putBoolean("hold_right_click", value).apply() }
+    fun setWebView2(value: WebView2Build) { webView2State.value = value; prefs.edit().putString("webview2", value.name).apply() }
     fun setDrives(value: List<Drive>) { drivesState.value = value; prefs.edit().putString("drives", Drive.toJson(value).toString()).apply() }
 }
