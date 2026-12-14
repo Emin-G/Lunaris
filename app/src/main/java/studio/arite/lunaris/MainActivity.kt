@@ -64,6 +64,9 @@ import java.util.UUID
 /** How long a just-installed program waits for its icon before it opens anyway. */
 private const val ICON_WAIT_MS = 3000L
 
+/** How long it then waits for its new tile to grow in and say where it is. */
+private const val ARRIVAL_WAIT_MS = 1500L
+
 class MainActivity : ComponentActivity() {
     private var launch by mutableStateOf<LaunchRequest?>(null)
     private var adding by mutableStateOf(false)
@@ -181,11 +184,13 @@ class MainActivity : ComponentActivity() {
                             installed = null
                             Programs.add(it)
                             // A program just installed opens straight away, as its installer offered,
-                            // once its icon is out of the exe.
+                            // once its icon is out of the exe, and from that icon so it returns there.
                             if (justInstalled) lifecycleScope.launch {
                                 val id = it.id
                                 withTimeoutOrNull(ICON_WAIT_MS) { snapshotFlow { Programs.all.firstOrNull { p -> p.id == id }?.icon }.first { icon -> icon != null } }
-                                Programs.all.firstOrNull { p -> p.id == id }?.let(::startCentered)
+                                // The new tile tells its place once it has grown in.
+                                withTimeoutOrNull(ARRIVAL_WAIT_MS) { while (icons[id] == null) delay(50) }
+                                Programs.all.firstOrNull { p -> p.id == id }?.let { p -> icons[id]?.let { start(p, it) } ?: startCentered(p) }
                             }
                         },
                         onInstall = ::install,

@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
@@ -186,13 +187,18 @@ fun ProgramTile(
         shine.animateTo(1f, tween(1700, easing = FastOutSlowInEasing))
     }
     val presence = remember { Animatable(if (arriving) 0f else 1f) }
+    // The icon's place is only told once it has grown in: a launch or return aimed mid-arrival lands short.
+    val placed = remember { arrayOf<LayoutCoordinates?>(null) }
     LaunchedEffect(arriving, leaving) {
         when {
             leaving -> {
                 presence.animateTo(0f, tween(320, easing = LunarisMotion.accelerate))
                 onGone()
             }
-            presence.value < 1f -> presence.animateTo(1f, tween(420, easing = LunarisMotion.overshoot))
+            presence.value < 1f -> {
+                presence.animateTo(1f, tween(420, easing = LunarisMotion.overshoot))
+                placed[0]?.takeIf { it.isAttached }?.let { onIconBounds(it.boundsInRoot()) }
+            }
         }
     }
     val source = remember { MutableInteractionSource() }
@@ -262,7 +268,8 @@ fun ProgramTile(
             Modifier
                 .onGloballyPositioned {
                     bounds[0] = it.boundsInRoot()
-                    onIconBounds(bounds[0])
+                    placed[0] = it
+                    if (!presence.isRunning && presence.value == 1f) onIconBounds(bounds[0])
                 }
                 .graphicsLayer {
                     scaleX = iconScale
