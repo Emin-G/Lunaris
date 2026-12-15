@@ -59,6 +59,9 @@ fetch "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/$prot
     A66D805F7C9329B4C5D82767CCC4F07FAC641EFF "$protocols_sha256" wayland-protocols-signer
 fetch "https://archive.mesa3d.org/mesa-$mesa_version.tar.xz" "https://archive.mesa3d.org/mesa-$mesa_version.tar.xz.sig" \
     71C4B75620BC75708B4BDB254C95FAAB3EB073EC "$mesa_sha256" mesa-signer
+for p in "$(dirname "$0")"/patches/*.patch; do
+    patch -d "$work/src/mesa-$mesa_version" -p1 --forward < "$p"
+done
 clone Vulkan-Headers "$vulkan_headers_commit"
 clone Vulkan-Loader "$vulkan_loader_commit"
 

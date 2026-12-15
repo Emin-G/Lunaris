@@ -1,0 +1,18 @@
+Turn on the texture units' UBWC flag hint on the a740. Mesa leaves it off to match older
+blobs, but without it compressed images show stale and garbage tiles on an a740v2 tablet
+under KGSL (MikuMikuDance: black flicker, frozen squares on models).
+
+--- a/src/freedreno/common/freedreno_devices.py
++++ b/src/freedreno/common/freedreno_devices.py
+@@ -866,8 +866,9 @@
+         ubwc_unorm_snorm_int_compatible = True,
+         supports_uav_ubwc = True,
+         # Most devices with a740 have blob v6xx which doesn't have
+-        # this hint set. Match them for better compatibility by default.
+-        enable_tp_ubwc_flag_hint = False,
++        # this hint set, but without it compressed images show stale and
++        # garbage tiles on an a740v2 tablet under KGSL.
++        enable_tp_ubwc_flag_hint = True,
+         has_64b_ssbo_atomics = True,
+         has_primitive_shading_rate = True,
+         reading_shading_rate_requires_smask_quirk = True,
