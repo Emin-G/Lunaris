@@ -1,0 +1,230 @@
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -198,6 +198,8 @@
+ static RTL_BITMAP tls_expansion_bitmap;
+ 
+ static WINE_MODREF *cached_modref;
++/* guards the module lists for lookups made without the loader lock */
++static RTL_SRWLOCK module_data_lock = RTL_SRWLOCK_INIT;
+ static WINE_MODREF *last_failed_modref;
+ 
+ static LDR_DDAG_NODE *node_ntdll, *node_kernel32;
+@@ -596,6 +598,48 @@
+ 
+ 
+ /**********************************************************************
++ *	    find_attached_module
++ *
++ * Windows finds loaded modules without the loader lock, and programs rely on it from threads
++ * that run while another one is in a DLL entry point. Only modules done with their entry point
++ * are found this way; for the others the caller waits for the loader as before.
++ * The module_data_lock must be held shared while calling this function.
++ */
++static WINE_MODREF *find_attached_module( HMODULE hmod )
++{
++    RTL_BALANCED_NODE *node;
++    WINE_MODREF *wm;
++
++    if (!(node = rtl_rb_tree_get( &base_address_index_tree, hmod, base_address_compare ))) return NULL;
++    wm = CONTAINING_RECORD(node, WINE_MODREF, ldr.BaseAddressIndexNode);
++    return (wm->ldr.Flags & LDR_PROCESS_ATTACHED) ? wm : NULL;
++}
++
++
++/**********************************************************************
++ *	    find_attached_basename
++ *
++ * Same as find_attached_module, by base name.
++ */
++static WINE_MODREF *find_attached_basename( const WCHAR *name )
++{
++    PLIST_ENTRY mark, entry;
++    UNICODE_STRING name_str;
++
++    RtlInitUnicodeString( &name_str, name );
++    mark = &hash_table[hash_basename( &name_str )];
++    for (entry = mark->Flink; entry != mark; entry = entry->Flink)
++    {
++        WINE_MODREF *mod = CONTAINING_RECORD(entry, WINE_MODREF, ldr.HashLinks);
++        if (!mod->system && !(mod->ldr.Flags & LDR_REDIRECTED)
++            && RtlEqualUnicodeString( &name_str, &mod->ldr.BaseDllName, TRUE ))
++            return (mod->ldr.Flags & LDR_PROCESS_ATTACHED) ? mod : NULL;
++    }
++    return NULL;
++}
++
++
++/**********************************************************************
+  *	    find_basename_module
+  *
+  * Find a module from its base name.
+@@ -1577,6 +1621,7 @@
+             wm->ldr.EntryPoint = (char *)hModule + nt->OptionalHeader.AddressOfEntryPoint;
+     }
+ 
++    RtlAcquireSRWLockExclusive( &module_data_lock );
+     InsertTailList(&NtCurrentTeb()->Peb->LdrData->InLoadOrderModuleList,
+                    &wm->ldr.InLoadOrderLinks);
+     InsertTailList(&NtCurrentTeb()->Peb->LdrData->InMemoryOrderModuleList,
+@@ -1584,6 +1629,7 @@
+     InsertTailList(&hash_table[hash_basename( &wm->ldr.BaseDllName )], &wm->ldr.HashLinks);
+     if (rtl_rb_tree_put( &base_address_index_tree, wm->ldr.DllBase, &wm->ldr.BaseAddressIndexNode, base_address_compare ))
+         ERR( "rtl_rb_tree_put failed.\n" );
++    RtlReleaseSRWLockExclusive( &module_data_lock );
+     /* wait until init is called for inserting into InInitializationOrderModuleList */
+ 
+     if (!(nt->OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_NX_COMPAT))
+@@ -2053,6 +2099,41 @@
+ 
+ 
+ /******************************************************************
++ *		find_export_without_loader
++ *
++ * Look up an export of an attached module, unless it is forwarded and may need a load.
++ */
++static BOOL find_export_without_loader( HMODULE module, const ANSI_STRING *name, ULONG ord, void **address )
++{
++    const IMAGE_EXPORT_DIRECTORY *exports;
++    const DWORD *functions;
++    const char *proc = NULL;
++    DWORD exp_size;
++    int ordinal;
++
++    if (TRACE_ON(snoop) || TRACE_ON(relay)) return FALSE;
++
++    RtlAcquireSRWLockShared( &module_data_lock );
++    if (find_attached_module( module ) &&
++        (exports = RtlImageDirectoryEntryToData( module, TRUE, IMAGE_DIRECTORY_ENTRY_EXPORT, &exp_size )))
++    {
++        functions = get_rva( module, exports->AddressOfFunctions );
++        ordinal = name ? find_name_in_exports( module, exports, name->Buffer ) : ord - exports->Base;
++        if (ordinal >= 0 && ordinal < exports->NumberOfFunctions && functions[ordinal])
++        {
++            proc = get_rva( module, functions[ordinal] );
++            if (proc >= (const char *)exports && proc < (const char *)exports + exp_size) proc = NULL;
++        }
++    }
++    RtlReleaseSRWLockShared( &module_data_lock );
++
++    if (!proc) return FALSE;
++    *address = (void *)proc;
++    return TRUE;
++}
++
++
++/******************************************************************
+  *		LdrGetProcedureAddress  (NTDLL.@)
+  */
+ NTSTATUS WINAPI LdrGetProcedureAddress(HMODULE module, const ANSI_STRING *name,
+@@ -2061,6 +2142,8 @@
+     NTSTATUS ret = STATUS_PROCEDURE_NOT_FOUND;
+     struct import_context context = { .module = module, .dynamic = TRUE };
+ 
++    if (find_export_without_loader( module, name, ord, address )) return STATUS_SUCCESS;
++
+     RtlEnterCriticalSection( &loader_section );
+ 
+     /* check if the module itself is invalid to return the proper error */
+@@ -2294,10 +2377,12 @@
+         if (status != STATUS_SUCCESS)
+         {
+             /* the module has only be inserted in the load & memory order lists */
++            RtlAcquireSRWLockExclusive( &module_data_lock );
+             RemoveEntryList(&wm->ldr.InLoadOrderLinks);
+             RemoveEntryList(&wm->ldr.InMemoryOrderLinks);
+             RemoveEntryList(&wm->ldr.HashLinks);
+             RtlRbRemoveNode( &base_address_index_tree, &wm->ldr.BaseAddressIndexNode );
++            RtlReleaseSRWLockExclusive( &module_data_lock );
+ 
+             /* FIXME: there are several more dangling references
+              * left. Including dlls loaded by this dll before the
+@@ -3497,6 +3582,7 @@
+  */
+ NTSTATUS WINAPI LdrGetDllFullName( HMODULE module, UNICODE_STRING *name )
+ {
++    RTL_BALANCED_NODE *node;
+     WINE_MODREF *wm;
+     NTSTATUS status;
+ 
+@@ -3504,21 +3590,48 @@
+ 
+     if (!module) module = NtCurrentTeb()->Peb->ImageBaseAddress;
+ 
+-    RtlEnterCriticalSection( &loader_section );
+-    wm = get_modref( module );
+-    if (wm)
++    RtlAcquireSRWLockShared( &module_data_lock );
++    if ((node = rtl_rb_tree_get( &base_address_index_tree, module, base_address_compare )))
+     {
++        wm = CONTAINING_RECORD(node, WINE_MODREF, ldr.BaseAddressIndexNode);
+         RtlCopyUnicodeString( name, &wm->ldr.FullDllName );
+         if (name->MaximumLength < wm->ldr.FullDllName.Length + sizeof(WCHAR)) status = STATUS_BUFFER_TOO_SMALL;
+         else status = STATUS_SUCCESS;
+     } else status = STATUS_DLL_NOT_FOUND;
+-    RtlLeaveCriticalSection( &loader_section );
++    RtlReleaseSRWLockShared( &module_data_lock );
+ 
+     return status;
+ }
+ 
+ 
+ /******************************************************************
++ *		find_handle_without_loader
++ *
++ * Find an attached module by base name when neither an API set nor an activation context
++ * could redirect it.
++ */
++static WINE_MODREF *find_handle_without_loader( const WCHAR *name )
++{
++    const API_SET_NAMESPACE_ENTRY *entry;
++    ACTCTX_SECTION_KEYED_DATA data = { .cbSize = sizeof(data) };
++    UNICODE_STRING name_str;
++    WINE_MODREF *wm;
++
++    if (contains_path( name )) return NULL;
++    if (!get_apiset_entry( NtCurrentTeb()->Peb->ApiSetMap, name, wcslen(name), &entry )) return NULL;
++    RtlInitUnicodeString( &name_str, name );
++    if (RtlFindActivationContextSectionString( 0, NULL, ACTIVATION_CONTEXT_SECTION_DLL_REDIRECTION,
++                                               &name_str, &data ) != STATUS_SXS_KEY_NOT_FOUND)
++        return NULL;
++
++    RtlAcquireSRWLockShared( &module_data_lock );
++    wm = find_attached_basename( name );
++    RtlReleaseSRWLockShared( &module_data_lock );
++    return wm;
++}
++
++
++/******************************************************************
+  *		LdrGetDllHandleEx (NTDLL.@)
+  */
+ NTSTATUS WINAPI LdrGetDllHandleEx( ULONG flags, LPCWSTR load_path, ULONG *dll_characteristics,
+@@ -3551,6 +3664,15 @@
+ 
+     dllname = append_dll_ext( name->Buffer );
+ 
++    if (!load_path && (flags & LDR_GET_DLL_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT) &&
++        (wm = find_handle_without_loader( dllname ? dllname : name->Buffer )))
++    {
++        *base = wm->ldr.DllBase;
++        RtlFreeHeap( GetProcessHeap(), 0, dllname );
++        TRACE( "%s -> %p\n", debugstr_us(name), *base );
++        return STATUS_SUCCESS;
++    }
++
+     RtlEnterCriticalSection( &loader_section );
+ 
+     status = find_dll_file( load_path, dllname ? dllname : name->Buffer,
+@@ -4009,10 +4131,12 @@
+     SINGLE_LIST_ENTRY *entry;
+     LDR_DEPENDENCY *dep;
+ 
++    RtlAcquireSRWLockExclusive( &module_data_lock );
+     RemoveEntryList(&wm->ldr.InLoadOrderLinks);
+     RemoveEntryList(&wm->ldr.InMemoryOrderLinks);
+     RemoveEntryList(&wm->ldr.HashLinks);
+     RtlRbRemoveNode( &base_address_index_tree, &wm->ldr.BaseAddressIndexNode );
++    RtlReleaseSRWLockExclusive( &module_data_lock );
+     if (wm->ldr.InInitializationOrderLinks.Flink)
+         RemoveEntryList(&wm->ldr.InInitializationOrderLinks);
+ 
