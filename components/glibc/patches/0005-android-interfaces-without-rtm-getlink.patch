@@ -1,0 +1,186 @@
+--- a/sysdeps/unix/sysv/linux/ifaddrs.c
++++ b/sysdeps/unix/sysv/linux/ifaddrs.c
+@@ -20,6 +20,7 @@
+ #include <errno.h>
+ #include <ifaddrs.h>
+ #include <net/if.h>
++#include <net/if_arp.h>
+ #include <netinet/in.h>
+ #include <netpacket/packet.h>
+ #include <scratch_buffer.h>
+@@ -32,6 +33,7 @@
+ #include <sysdep.h>
+ #include <time.h>
+ #include <unistd.h>
++#include <not-cancel.h>
+ 
+ #include "netlinkaccess.h"
+ 
+@@ -122,6 +124,8 @@
+ }
+ 
+ 
++static int __netlink_android_links (struct netlink_handle *h);
++
+ int
+ __netlink_request (struct netlink_handle *h, int type)
+ {
+@@ -143,7 +147,14 @@
+   struct iovec iov = { buf, buf_size };
+ 
+   if (__netlink_sendreq (h, type) < 0)
+-    goto out_fail;
++    {
++      if (errno == EACCES && type == RTM_GETLINK)
++	{
++	  free (buf);
++	  return __netlink_android_links (h);
++	}
++      goto out_fail;
++    }
+ 
+   while (! done)
+     {
+@@ -226,6 +237,111 @@
+ }
+ 
+ 
++/* Android refuses apps the list of links, but lets them dump addresses
++   and ask about one interface at a time, as Bionic does: the links with
++   an address are answered from that.  */
++static int
++__netlink_android_links (struct netlink_handle *h)
++{
++  struct netlink_handle a = { 0, 0, 0, NULL, NULL };
++  struct link
++  {
++    struct nlmsghdr nlh;
++    struct ifinfomsg ifi;
++    struct rtattr name_rta;
++    char name[IF_NAMESIZE];
++    struct rtattr mtu_rta;
++    unsigned int mtu;
++  } *link;
++  int indices[64];
++  size_t n = 0;
++
++  if (__netlink_open (&a) < 0)
++    return -1;
++  if (__netlink_request (&a, RTM_GETADDR) < 0)
++    goto fail;
++  for (struct netlink_res *nlp = a.nlm_list; nlp; nlp = nlp->next)
++    {
++      size_t size = nlp->size;
++      for (struct nlmsghdr *nlh = nlp->nlh; NLMSG_OK (nlh, size);
++	   nlh = NLMSG_NEXT (nlh, size))
++	{
++	  if ((pid_t) nlh->nlmsg_pid != a.pid || nlh->nlmsg_seq != nlp->seq
++	      || nlh->nlmsg_type != RTM_NEWADDR)
++	    continue;
++	  int index = ((struct ifaddrmsg *) NLMSG_DATA (nlh))->ifa_index;
++	  size_t i = 0;
++	  while (i < n && indices[i] != index)
++	    ++i;
++	  if (i == n && n < sizeof (indices) / sizeof (indices[0]))
++	    indices[n++] = index;
++	}
++    }
++
++  int fd = __socket (AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++  if (fd < 0)
++    goto fail;
++  struct netlink_res *res = calloc (1, sizeof (*res) + n * sizeof (*link)
++				       + NLMSG_SPACE (sizeof (int)));
++  if (res == NULL)
++    {
++      __close_nocancel_nostatus (fd);
++      goto fail;
++    }
++  link = (struct link *) (res + 1);
++  for (size_t i = 0; i < n; ++i)
++    {
++      struct ifreq ifr = { .ifr_ifindex = indices[i] };
++      if (__ioctl (fd, SIOCGIFNAME, &ifr) < 0)
++	continue;
++      memcpy (link->name, ifr.ifr_name, IF_NAMESIZE);
++      if (__ioctl (fd, SIOCGIFFLAGS, &ifr) == 0)
++	link->ifi.ifi_flags = (unsigned short int) ifr.ifr_flags;
++      if (__ioctl (fd, SIOCGIFMTU, &ifr) == 0)
++	link->mtu = ifr.ifr_mtu;
++      link->nlh.nlmsg_len = sizeof (*link);
++      link->nlh.nlmsg_type = RTM_NEWLINK;
++      link->nlh.nlmsg_flags = NLM_F_MULTI;
++      link->nlh.nlmsg_seq = h->seq;
++      link->nlh.nlmsg_pid = h->pid;
++      link->ifi.ifi_family = AF_UNSPEC;
++      link->ifi.ifi_index = indices[i];
++      link->ifi.ifi_type = (link->ifi.ifi_flags & IFF_LOOPBACK
++			    ? ARPHRD_LOOPBACK : ARPHRD_NONE);
++      link->name_rta.rta_len = RTA_LENGTH (IF_NAMESIZE);
++      link->name_rta.rta_type = IFLA_IFNAME;
++      link->mtu_rta.rta_len = RTA_LENGTH (sizeof (link->mtu));
++      link->mtu_rta.rta_type = IFLA_MTU;
++      ++link;
++    }
++  __close_nocancel_nostatus (fd);
++
++  struct nlmsghdr *done = (struct nlmsghdr *) link;
++  done->nlmsg_len = NLMSG_LENGTH (sizeof (int));
++  done->nlmsg_type = NLMSG_DONE;
++  done->nlmsg_flags = NLM_F_MULTI;
++  done->nlmsg_seq = h->seq;
++  done->nlmsg_pid = h->pid;
++  res->nlh = (struct nlmsghdr *) (res + 1);
++  res->size = (char *) done + done->nlmsg_len - (char *) res->nlh;
++  res->seq = h->seq;
++  if (h->nlm_list == NULL)
++    h->nlm_list = res;
++  else
++    h->end_ptr->next = res;
++  h->end_ptr = res;
++
++  __netlink_free_handle (&a);
++  __netlink_close (&a);
++  return 0;
++
++fail:
++  __netlink_free_handle (&a);
++  __netlink_close (&a);
++  return -1;
++}
++
++
+ void
+ __netlink_close (struct netlink_handle *h)
+ {
+@@ -246,7 +362,12 @@
+ 
+   memset (&nladdr, '\0', sizeof (nladdr));
+   nladdr.nl_family = AF_NETLINK;
+-  if (__bind (h->fd, (struct sockaddr *) &nladdr, sizeof (nladdr)) < 0)
++  /* Android refuses apps bind on route sockets; connecting to the kernel
++     gets the socket an ID just the same.  */
++  if (__bind (h->fd, (struct sockaddr *) &nladdr, sizeof (nladdr)) < 0
++      && (errno != EACCES
++	  || __connect (h->fd, (struct sockaddr *) &nladdr,
++			sizeof (nladdr)) < 0))
+     {
+     close_and_out:
+       __netlink_close (h);
+--- a/socket/opensock.c
++++ b/socket/opensock.c
+@@ -28,10 +28,12 @@
+   int type = SOCK_DGRAM | SOCK_CLOEXEC;
+   int fd;
+ 
+-  fd = __socket (AF_UNIX, type, 0);
++  /* Android refuses interface ioctls on Unix sockets, so try Internet
++     ones first.  */
++  fd = __socket (AF_INET, type, 0);
+   if (fd >= 0)
+     return fd;
+-  fd = __socket (AF_INET, type, 0);
++  fd = __socket (AF_UNIX, type, 0);
+   if (fd >= 0)
+     return fd;
+   fd = __socket (AF_INET6, type, 0);
