@@ -1,0 +1,34 @@
+--- a/dlls/win32u/class.c
++++ b/dlls/win32u/class.c
+@@ -1096,15 +1096,13 @@
+ static void register_builtins(void)
+ {
+     struct builtin_class_descr *edit_class = builtin_classes + NTUSER_WNDPROC_EDIT;
+-    ULONG ret_len, i;
+-    void *ret_ptr;
++    ULONG i;
+ 
+     /* 64-bit Windows use sizeof(UINT64) for all processes, while 32-bit Windows use 6 for extra
+      * bytes size. Civilization II depends on the size being 6, so we use that even in wow64. */
+     if (sizeof(void *) == 4 || NtCurrentTeb()->WowTebOffset) edit_class->extra = 6;
+ 
+     for (i = 0; i < ARRAY_SIZE(builtin_classes); i++) if (builtin_classes[i].name) register_builtin( i );
+-    KeUserModeCallback( NtUserInitBuiltinClasses, NULL, 0, &ret_ptr, &ret_len );
+ }
+ 
+ /***********************************************************************
+@@ -1113,7 +1111,14 @@
+ void register_builtin_classes(void)
+ {
+     static pthread_once_t init_once = PTHREAD_ONCE_INIT;
++    static LONG user32_init_done;
++    ULONG ret_len;
++    void *ret_ptr;
++
+     pthread_once( &init_once, register_builtins );
++    /* user32 loads DLLs here; inside the once, a thread holding the loader lock could be waiting for it */
++    if (!InterlockedExchange( &user32_init_done, 1 ))
++        KeUserModeCallback( NtUserInitBuiltinClasses, NULL, 0, &ret_ptr, &ret_len );
+ }
+ 
+ /***********************************************************************
