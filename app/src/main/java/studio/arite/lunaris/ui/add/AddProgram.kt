@@ -210,7 +210,7 @@ fun BoxScope.AddProgram(
                         Step.Pick -> if (fromInstaller) {
                             FolderBrowser(
                                 volumes, dir, stringResource(R.string.add_installer_pick_title), onOpen = { dir = it },
-                                files = { it.extension.equals("exe", ignoreCase = true) }, picked = installer, onPick = { installer = it },
+                                files = { it.extension.lowercase() in setOf("exe", "msi") }, picked = installer, onPick = { installer = it },
                             )
                         } else {
                             FolderBrowser(volumes, dir, stringResource(R.string.add_pick_title), onOpen = { dir = it })

@@ -160,7 +160,11 @@ object WineRuntime {
         }
         // `start /max` passes SW_SHOWMAXIMIZED to the program, as a maximised shortcut does; /wait
         // keeps start.exe around for as long as the program runs.
-        val command = (if (maximized) listOf("start", "/wait", "/max", path) else listOf(path)) + args
+        val command = when {
+            exe.extension.equals("msi", ignoreCase = true) -> listOf("msiexec", "/i", path)
+            maximized -> listOf("start", "/wait", "/max", path)
+            else -> listOf(path)
+        } + args
         worker.execute {
             try {
                 onStage(Stage.Preparing)
