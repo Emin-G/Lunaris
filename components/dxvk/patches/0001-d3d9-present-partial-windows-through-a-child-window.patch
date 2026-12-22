@@ -5,7 +5,7 @@ so input reaches the window below, and it is only used when no other child windo
 program sits over the region.
 
 diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
-index 452f131..a402b2c 100644
+index 452f131..0062da2 100644
 --- a/src/d3d9/d3d9_swapchain.cpp
 +++ b/src/d3d9/d3d9_swapchain.cpp
 @@ -65,6 +65,11 @@ namespace dxvk {
@@ -47,7 +47,7 @@ index 452f131..a402b2c 100644
      UpdatePresentParameters();
  
      if (!SwapWithFrontBuffer() && m_parent->GetOptions()->extraFrontbuffer) {
-@@ -202,6 +218,72 @@ namespace dxvk {
+@@ -202,6 +218,84 @@ namespace dxvk {
    }
  
  #ifdef _WIN32
@@ -57,9 +57,21 @@ index 452f131..a402b2c 100644
 +   * A present to part of a window would otherwise go through GDI, which reads every frame
 +   * back. A child window over that part can take a Vulkan swap chain instead, as long as no
 +   * other child window of the program sits there. Being disabled, it lets input through.
++   * Each look at the windows asks the window server, so it is done again only when the
++   * region moves or a moment has passed.
 +   * \returns The child window, or \c nullptr to present to the window itself.
 +   */
 +  HWND D3D9SwapChainEx::GetPresentChild(HWND Window, const RECT& Dest) {
++    auto now = dxvk::high_resolution_clock::now();
++
++    if (m_presentChild && Window == m_presentChildWindow && EqualRect(&Dest, &m_presentChildRect)
++     && now - m_presentChildChecked < std::chrono::milliseconds(250))
++      return m_presentChild;
++
++    m_presentChildChecked = now;
++    m_presentChildWindow = Window;
++    m_presentChildRect = Dest;
++
 +    RECT client = { };
 +    bool usable = Dest.right > Dest.left && Dest.bottom > Dest.top
 +      && GetWindowThreadProcessId(Window, nullptr) == GetCurrentThreadId()
@@ -121,7 +133,7 @@ index 452f131..a402b2c 100644
  
    HRESULT D3D9SwapChainEx::PresentImageGDI(HWND Window) {
 diff --git a/src/d3d9/d3d9_swapchain.h b/src/d3d9/d3d9_swapchain.h
-index 330b211..e2438f5 100644
+index 330b211..f86da32 100644
 --- a/src/d3d9/d3d9_swapchain.h
 +++ b/src/d3d9/d3d9_swapchain.h
 @@ -85,6 +85,8 @@ namespace dxvk {
@@ -133,11 +145,14 @@ index 330b211..e2438f5 100644
  #endif
  
      HRESULT STDMETHODCALLTYPE GetFrontBufferData(IDirect3DSurface9* pDestSurface);
-@@ -171,6 +173,7 @@ namespace dxvk {
+@@ -171,6 +173,10 @@ namespace dxvk {
      uint32_t                  m_frameLatencyCap = 0;
  
      HWND                      m_window   = nullptr;
 +    HWND                      m_presentChild = nullptr;
++    HWND                      m_presentChildWindow = nullptr;
++    RECT                      m_presentChildRect = { };
++    dxvk::high_resolution_clock::time_point m_presentChildChecked = { };
      HMONITOR                  m_monitor  = nullptr;
  
      D3D9Adapter*              m_adapter  = nullptr;
