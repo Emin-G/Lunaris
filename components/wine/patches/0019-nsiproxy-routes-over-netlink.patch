@@ -1,0 +1,231 @@
+--- a/dlls/nsiproxy.sys/ip.c
++++ b/dlls/nsiproxy.sys/ip.c
+@@ -49,6 +49,11 @@
+ 
+ #ifdef HAVE_NETINET_IP_ICMP_H
+ #include <netinet/ip_icmp.h>
++#ifdef __linux__
++#include <linux/netlink.h>
++#include <linux/rtnetlink.h>
++#include <unistd.h>
++#endif
+ #endif
+ 
+ #ifdef HAVE_NETINET_IP_VAR_H
+@@ -1490,6 +1495,130 @@
+     }
+ }
+ 
++#ifdef __linux__
++struct netlink_route
++{
++    BYTE dst[16], gateway[16];
++    UINT prefix_len, metric, if_index;
++};
++
++/* Android keeps apps out of /proc/net/route and /proc/net/ipv6_route, but answers a netlink dump
++ * of the routes. Its networks each keep their own table, so a route can show up more than once. */
++static struct netlink_route *netlink_routes( int family, UINT *count )
++{
++    struct
++    {
++        struct nlmsghdr hdr;
++        struct rtmsg rt;
++    } req = { { sizeof(req), RTM_GETROUTE, NLM_F_REQUEST | NLM_F_DUMP, 1 }, { .rtm_family = family } };
++    struct netlink_route *routes = NULL, *grown;
++    UINT size = 0, i;
++    char buf[16384];
++    BOOL done = FALSE;
++    ssize_t len;
++    int fd;
++
++    *count = 0;
++    if ((fd = socket( AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE )) < 0) return NULL;
++    if (send( fd, &req, sizeof(req), 0 ) < 0)
++    {
++        close( fd );
++        return NULL;
++    }
++    while (!done && (len = recv( fd, buf, sizeof(buf), 0 )) > 0)
++    {
++        struct nlmsghdr *hdr;
++
++        for (hdr = (struct nlmsghdr *)buf; NLMSG_OK( hdr, len ); hdr = NLMSG_NEXT( hdr, len ))
++        {
++            struct rtmsg *rt = NLMSG_DATA( hdr );
++            struct netlink_route route = { .prefix_len = rt->rtm_dst_len };
++            int attr_len = RTM_PAYLOAD( hdr );
++            struct rtattr *attr;
++
++            if (hdr->nlmsg_type == NLMSG_DONE || hdr->nlmsg_type == NLMSG_ERROR)
++            {
++                done = TRUE;
++                break;
++            }
++            if (hdr->nlmsg_type != RTM_NEWROUTE || rt->rtm_type != RTN_UNICAST) continue;
++            for (attr = RTM_RTA( rt ); RTA_OK( attr, attr_len ); attr = RTA_NEXT( attr, attr_len ))
++            {
++                UINT payload = RTA_PAYLOAD( attr );
++
++                switch (attr->rta_type)
++                {
++                case RTA_DST:
++                    memcpy( route.dst, RTA_DATA( attr ), min( payload, sizeof(route.dst) ) );
++                    break;
++                case RTA_GATEWAY:
++                    memcpy( route.gateway, RTA_DATA( attr ), min( payload, sizeof(route.gateway) ) );
++                    break;
++                case RTA_PRIORITY:
++                    if (payload == sizeof(UINT)) route.metric = *(UINT *)RTA_DATA( attr );
++                    break;
++                case RTA_OIF:
++                    if (payload == sizeof(UINT)) route.if_index = *(UINT *)RTA_DATA( attr );
++                    break;
++                }
++            }
++            if (!route.if_index) continue;
++            for (i = 0; i < *count; i++)
++                if (!memcmp( &routes[i], &route, sizeof(route) )) break;
++            if (i < *count) continue;
++            if (*count == size)
++            {
++                size = size ? size * 2 : 32;
++                if (!(grown = realloc( routes, size * sizeof(*routes) ))) break;
++                routes = grown;
++            }
++            routes[(*count)++] = route;
++        }
++    }
++    close( fd );
++    if (!routes) routes = malloc( 1 );
++    return routes;
++}
++
++static NTSTATUS ipv4_forward_netlink( UINT num, void *key_data, UINT key_size, void *rw_data, UINT rw_size,
++                                      void *dynamic_data, UINT dynamic_size,
++                                      void *static_data, UINT static_size, UINT_PTR *count )
++{
++    BOOL want_data = key_size || rw_size || dynamic_size || static_size;
++    struct ipv4_route_data entry;
++    struct netlink_route *routes;
++    UINT i, routes_count;
++
++    if (!(routes = netlink_routes( AF_INET, &routes_count ))) return STATUS_NOT_SUPPORTED;
++    for (i = 0; i < routes_count; i++)
++    {
++        if (!convert_index_to_luid( routes[i].if_index, &entry.luid )) continue;
++        entry.if_index = routes[i].if_index;
++        memcpy( &entry.prefix, routes[i].dst, sizeof(entry.prefix) );
++        memcpy( &entry.next_hop, routes[i].gateway, sizeof(entry.next_hop) );
++        entry.metric = routes[i].metric;
++        entry.prefix_len = routes[i].prefix_len;
++        entry.protocol = entry.next_hop.s_addr ? MIB_IPPROTO_NETMGMT : MIB_IPPROTO_LOCAL;
++        entry.loopback = entry.protocol == MIB_IPPROTO_LOCAL && entry.prefix_len == 32;
++
++        if (num < *count)
++        {
++            ipv4_forward_fill_entry( &entry, key_data, rw_data, dynamic_data, static_data );
++            key_data = (BYTE *)key_data + key_size;
++            rw_data = (BYTE *)rw_data + rw_size;
++            dynamic_data = (BYTE *)dynamic_data + dynamic_size;
++            static_data = (BYTE *)static_data + static_size;
++        }
++        num++;
++    }
++    free( routes );
++
++    if (want_data && num > *count) return STATUS_BUFFER_OVERFLOW;
++    *count = num;
++    return STATUS_SUCCESS;
++}
++#endif
++
+ static NTSTATUS ipv4_forward_enumerate_all( void *key_data, UINT key_size, void *rw_data, UINT rw_size,
+                                             void *dynamic_data, UINT dynamic_size,
+                                             void *static_data, UINT static_size, UINT_PTR *count )
+@@ -1548,7 +1677,9 @@
+         }
+         freeifaddrs( addrs );
+ 
+-        if (!(fp = fopen( "/proc/net/route", "r" ))) return STATUS_NOT_SUPPORTED;
++        if (!(fp = fopen( "/proc/net/route", "r" )))
++            return ipv4_forward_netlink( num, key_data, key_size, rw_data, rw_size,
++                                         dynamic_data, dynamic_size, static_data, static_size, count );
+ 
+         /* skip header line */
+         fgets( buf, sizeof(buf), fp );
+@@ -1788,6 +1919,50 @@
+     return ret;
+ }
+ 
++#ifdef __linux__
++static NTSTATUS ipv6_forward_netlink( void *key_data, UINT key_size, void *rw_data, UINT rw_size,
++                                      void *dynamic_data, UINT dynamic_size,
++                                      void *static_data, UINT static_size, UINT_PTR *count )
++{
++    BOOL want_data = key_size || rw_size || dynamic_size || static_size;
++    struct ipv6_route_data entry;
++    struct netlink_route *routes;
++    UINT i, routes_count, num = 0;
++
++    if (!(routes = netlink_routes( AF_INET6, &routes_count )))
++    {
++        *count = 0;
++        return STATUS_SUCCESS;
++    }
++    for (i = 0; i < routes_count; i++)
++    {
++        if (!convert_index_to_luid( routes[i].if_index, &entry.luid )) continue;
++        entry.if_index = routes[i].if_index;
++        memcpy( &entry.prefix, routes[i].dst, sizeof(entry.prefix) );
++        memcpy( &entry.next_hop, routes[i].gateway, sizeof(entry.next_hop) );
++        entry.metric = routes[i].metric;
++        entry.prefix_len = routes[i].prefix_len;
++        entry.protocol = IN6_IS_ADDR_UNSPECIFIED( &entry.next_hop ) ? MIB_IPPROTO_LOCAL : MIB_IPPROTO_NETMGMT;
++        entry.loopback = entry.prefix_len == 128 && IN6_IS_ADDR_LOOPBACK( &entry.prefix );
++
++        if (num < *count)
++        {
++            ipv6_forward_fill_entry( &entry, key_data, rw_data, dynamic_data, static_data );
++            key_data = (BYTE *)key_data + key_size;
++            rw_data = (BYTE *)rw_data + rw_size;
++            dynamic_data = (BYTE *)dynamic_data + dynamic_size;
++            static_data = (BYTE *)static_data + static_size;
++        }
++        num++;
++    }
++    free( routes );
++
++    if (want_data && num > *count) return STATUS_BUFFER_OVERFLOW;
++    *count = num;
++    return STATUS_SUCCESS;
++}
++#endif
++
+ static NTSTATUS ipv6_forward_enumerate_all( void *key_data, UINT key_size, void *rw_data, UINT rw_size,
+                                             void *dynamic_data, UINT dynamic_size,
+                                             void *static_data, UINT static_size, UINT_PTR *count )
+@@ -1807,10 +1982,8 @@
+         FILE *fp;
+ 
+         if (!(fp = fopen( "/proc/net/ipv6_route", "r" )))
+-        {
+-            *count = 0;
+-            return STATUS_SUCCESS;
+-        }
++            return ipv6_forward_netlink( key_data, key_size, rw_data, rw_size,
++                                         dynamic_data, dynamic_size, static_data, static_size, count );
+ 
+         while ((ptr = fgets( buf, sizeof(buf), fp )))
+         {
+--- a/dlls/nsiproxy.sys/ndis.c
++++ b/dlls/nsiproxy.sys/ndis.c
+@@ -160,6 +160,8 @@
+ 
+     if (ioctl( fd, SIOCGIFHWADDR, &ifr ))
+     {
++        /* Android keeps hardware addresses from apps; the flags still tell a loopback. */
++        if (!ioctl( fd, SIOCGIFFLAGS, &ifr ) && ifr.ifr_flags & IFF_LOOPBACK) *type = MIB_IF_TYPE_LOOPBACK;
+         ret = STATUS_DEVICE_DATA_ERROR;
+         goto err;
+     }
