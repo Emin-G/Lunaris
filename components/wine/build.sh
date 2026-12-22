@@ -2,7 +2,7 @@
 # Cross-builds ARM64 Wine (aarch64 + arm64ec PE, and i386 PE for 32-bit programs under WoW64)
 # against Lunaris' glibc. Run on Linux (WSL is fine).
 # Needs: gcc gcc-aarch64-linux-gnu make flex bison pkgconf, llvm-mingw, and the output of
-# ../glibc/build.sh, ../wayland/build.sh, ../freetype/build.sh, ../gpu/build.sh and ../pulseaudio/build.sh.
+# ../glibc/build.sh, ../wayland/build.sh, ../freetype/build.sh, ../gnutls/build.sh, ../gpu/build.sh and ../pulseaudio/build.sh.
 set -euo pipefail
 
 version=11.23
@@ -17,6 +17,7 @@ out="$work/out/wine"
 glibc="$work/out/glibc"
 wayland="$work/out/wayland"
 freetype="$work/out/freetype"
+gnutls="$work/out/gnutls"
 gpu="$work/out/gpu"
 pulse="$work/out/pulseaudio"
 headers="${KERNEL_HEADERS:-$work/kernel-headers}"
@@ -26,6 +27,7 @@ mingw="${LLVM_MINGW:-$(ls -d "$work"/toolchains/llvm-mingw-*-ubuntu-*-x86_64 | t
 [[ -f "$wayland/usr/lib/libwayland-client.so" ]] || { echo "build wayland first" >&2; exit 1; }
 [[ -f "$freetype/usr/lib/libfreetype.so" && -f "$work/out/freetype-host/lib/libfreetype.so" ]] \
     || { echo "build freetype first" >&2; exit 1; }
+[[ -f "$gnutls/usr/lib/libgnutls.so" ]] || { echo "build gnutls first" >&2; exit 1; }
 [[ -f "$gpu/usr/lib/libvulkan.so" ]] || { echo "build gpu first" >&2; exit 1; }
 [[ -f "$pulse/usr/lib/libpulse.so" ]] || { echo "build pulseaudio first" >&2; exit 1; }
 mkdir -p "$work/dl" "$work/src"
@@ -36,7 +38,7 @@ rm -rf "$src" "$tools" "$build" "$out"
 tar -C "$work/src" -xf "$tarball"
 for p in "$here"/patches/*.patch; do patch -d "$src" -p1 --forward < "$p"; done
 
-without=(--without-x --without-fontconfig --without-gnutls
+without=(--without-x --without-fontconfig
          --without-alsa --without-oss --without-dbus --without-sdl --without-cups --without-gstreamer
          --without-krb5 --without-netapi --without-opencl --without-pcap --without-sane --without-udev
          --without-usb --without-v4l2 --without-gphoto
@@ -45,7 +47,7 @@ without=(--without-x --without-fontconfig --without-gnutls
 # Host build tools (widl, winebuild, wrc, ...).
 mkdir -p "$tools"
 ft_host="$work/out/freetype-host"
-(cd "$tools" && "$src/configure" --enable-win64 --without-mingw --disable-tests --without-wayland --without-vulkan --without-pulse --with-freetype \
+(cd "$tools" && "$src/configure" --enable-win64 --without-mingw --disable-tests --without-wayland --without-vulkan --without-pulse --without-gnutls --with-freetype \
     "${without[@]}" FREETYPE_CFLAGS="-I$ft_host/include/freetype2" \
     FREETYPE_LIBS="-L$ft_host/lib -lfreetype -Wl,-rpath,$ft_host/lib" \
     && make -j"$(nproc)" __tooldeps__)
@@ -56,7 +58,8 @@ export PKG_CONFIG_LIBDIR="$wayland/usr/lib/pkgconfig:$wayland/usr/share/pkgconfi
 export WAYLAND_SCANNER="$work/out/wayland-host/bin/wayland-scanner"
 export FREETYPE_CFLAGS="-I$freetype/usr/include/freetype2" FREETYPE_LIBS="-L$freetype/usr/lib -lfreetype"
 export PULSE_CFLAGS="-I$pulse/usr/include" PULSE_LIBS="-L$pulse/usr/lib -lpulse"
-cc="aarch64-linux-gnu-gcc --sysroot=$glibc -isystem $headers -B$glibc/usr/lib64 -L$glibc/usr/lib64 -L$gpu/usr/lib -Wl,-rpath-link=$glibc/lib64:$wayland/usr/lib:$freetype/usr/lib:$gpu/usr/lib:$pulse/usr/lib:$pulse/usr/lib/pulseaudio"
+export GNUTLS_CFLAGS="-I$gnutls/usr/include" GNUTLS_LIBS="-L$gnutls/usr/lib -lgnutls"
+cc="aarch64-linux-gnu-gcc --sysroot=$glibc -isystem $headers -B$glibc/usr/lib64 -L$glibc/usr/lib64 -L$gpu/usr/lib -Wl,-rpath-link=$glibc/lib64:$wayland/usr/lib:$freetype/usr/lib:$gpu/usr/lib:$pulse/usr/lib:$pulse/usr/lib/pulseaudio:$gnutls/usr/lib"
 mkdir -p "$build"
 cd "$build"
 "$src/configure" \
@@ -66,7 +69,7 @@ cd "$build"
     --prefix=/ \
     --disable-tests \
     --with-freetype \
-    --with-vulkan --with-pulse \
+    --with-vulkan --with-pulse --with-gnutls \
     "${without[@]}" \
     CC="$cc"
 make -j"$(nproc)" || make -j"$(nproc)"
