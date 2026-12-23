@@ -102,6 +102,8 @@ object WineRuntime {
             "VK_DRIVER_FILES" to File(paths.libraries, "freedreno_icd.json").path,
             // Turnip copies frames into shared memory until the compositor takes GPU buffers.
             "MESA_VK_WSI_DEBUG" to "sw",
+            // Android has no DRM device for Mesa's EGL; OpenGL runs on Zink over Turnip.
+            "MESA_LOADER_DRIVER_OVERRIDE" to "zink",
             // DXVK's d3d9 makes the process DPI aware once a program's windows already exist, which
             // leaves it measuring in two scales at once (MMD's 3D view flickered and took no clicks).
             "DXVK_CONFIG" to "d3d9.dpiAware = False",

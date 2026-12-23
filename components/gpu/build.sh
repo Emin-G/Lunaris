@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Cross-builds the Vulkan stack for Lunaris' glibc: the Khronos loader (libvulkan.so.1) and Mesa's
-# Turnip driver for Adreno, talking to Android's KGSL kernel driver directly. Run on Linux (WSL is
-# fine). Needs: gcc-aarch64-linux-gnu g++-aarch64-linux-gnu cmake ninja-build meson (>= 1.4) gpg
-# python3-mako python3-yaml, and the output of ../glibc/build.sh and ../wayland/build.sh.
+# Cross-builds the graphics stack for Lunaris' glibc: the Khronos loader (libvulkan.so.1), Mesa's
+# Turnip driver for Adreno, talking to Android's KGSL kernel driver directly, and Mesa's EGL with
+# Zink for OpenGL on top of Turnip. Run on Linux (WSL is fine). Needs: gcc-aarch64-linux-gnu
+# g++-aarch64-linux-gnu cmake ninja-build meson (>= 1.5) gpg python3-mako python3-yaml, and the output of ../glibc/build.sh and ../wayland/build.sh.
 set -euo pipefail
 
 zlib_version=1.4
@@ -128,12 +128,12 @@ PKG_CONFIG_SYSROOT_DIR="$sysroot" PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:
     cmake --build "$build/vulkan-loader"
 install_both cmake --install "$build/vulkan-loader"
 
-# Turnip only, on KGSL: no OpenGL, no X11, no LLVM, and no libdrm.
+# Turnip on KGSL, and OpenGL through EGL on Zink over it: no X11, no LLVM, and no libdrm.
 "$meson" setup --wrap-mode=nodownload "$build/mesa" "$work/src/mesa-$mesa_version" --cross-file "$build/cross.ini" \
     --prefix=/usr --libdir=lib --buildtype=release -Db_ndebug=true \
     -Dbuild.pkg_config_path="$host/lib/pkgconfig:$host/share/pkgconfig" \
-    -Dplatforms=wayland -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl \
-    -Dopengl=false -Dgles1=disabled -Dgles2=disabled -Degl=disabled -Dglx=disabled -Dgbm=disabled \
+    -Dplatforms=wayland -Dgallium-drivers=zink -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl \
+    -Dopengl=true -Dgles1=disabled -Dgles2=enabled -Degl=enabled -Dglx=disabled -Dgbm=disabled -Dglvnd=disabled \
     -Dllvm=disabled -Dxmlconfig=disabled -Dexpat=disabled -Dzstd=disabled -Dvalgrind=disabled \
     -Dlibunwind=disabled -Dlmsensors=disabled -Dvulkan-layers= -Dvideo-codecs=
 "$meson" compile -C "$build/mesa"

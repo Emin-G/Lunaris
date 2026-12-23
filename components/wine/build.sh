@@ -59,6 +59,7 @@ export WAYLAND_SCANNER="$work/out/wayland-host/bin/wayland-scanner"
 export FREETYPE_CFLAGS="-I$freetype/usr/include/freetype2" FREETYPE_LIBS="-L$freetype/usr/lib -lfreetype"
 export PULSE_CFLAGS="-I$pulse/usr/include" PULSE_LIBS="-L$pulse/usr/lib -lpulse"
 export GNUTLS_CFLAGS="-I$gnutls/usr/include" GNUTLS_LIBS="-L$gnutls/usr/lib -lgnutls"
+export EGL_CFLAGS="-I$gpu/usr/include" EGL_LIBS="-L$gpu/usr/lib -lEGL"
 cc="aarch64-linux-gnu-gcc --sysroot=$glibc -isystem $headers -B$glibc/usr/lib64 -L$glibc/usr/lib64 -L$gpu/usr/lib -Wl,-rpath-link=$glibc/lib64:$wayland/usr/lib:$freetype/usr/lib:$gpu/usr/lib:$pulse/usr/lib:$pulse/usr/lib/pulseaudio:$gnutls/usr/lib"
 mkdir -p "$build"
 cd "$build"
@@ -69,7 +70,7 @@ cd "$build"
     --prefix=/ \
     --disable-tests \
     --with-freetype \
-    --with-vulkan --with-pulse --with-gnutls \
+    --with-vulkan --with-opengl --with-pulse --with-gnutls \
     "${without[@]}" \
     CC="$cc"
 make -j"$(nproc)" || make -j"$(nproc)"
