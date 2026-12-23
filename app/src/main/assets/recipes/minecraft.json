@@ -1,0 +1,9 @@
+{
+  "$schema": "recipe.schema.json",
+  "id": "minecraft",
+  "title": "Minecraft Launcher",
+  "short": "Minecraft",
+  "match": { "exe": ["MinecraftLauncher.exe"] },
+  "palette": { "light": "#8FD16A", "dark": "#3E7A34" },
+  "launch": { "deep": "#12301A", "glow": "#E9FFE0", "streaks": ["#51CF66", "#94D82D", "#38D9A9"] }
+}

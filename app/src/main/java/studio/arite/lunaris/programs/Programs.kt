@@ -111,9 +111,10 @@ object Programs {
         if (!f.isFile) return
         val array = runCatching { JSONArray(f.readText()) }.getOrNull() ?: return
         all.clear()
+        var tuned = false
         for (i in 0 until array.length()) {
             val o = array.getJSONObject(i)
-            all += Program(
+            val program = Program(
                 id = o.getString("id"),
                 name = o.getString("name"),
                 exe = o.getString("exe"),
@@ -128,7 +129,12 @@ object Programs {
                 iconFills = o.optBoolean("iconFills"),
                 drives = Drive.fromJson(o.optJSONArray("drives")),
             )
+            // Programs added before their tuning existed take it up now.
+            val recipe = if (program.recipe == null) Recipes.match(context, File(program.exe)) else null
+            all += recipe?.let { program.copy(recipe = it.id, palette = it.palette ?: program.palette) } ?: program
+            tuned = tuned || recipe != null
         }
+        if (tuned) save()
     }
 
     fun add(program: Program) {
