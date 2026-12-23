@@ -2,7 +2,8 @@
 # Cross-builds the graphics stack for Lunaris' glibc: the Khronos loader (libvulkan.so.1), Mesa's
 # Turnip driver for Adreno, talking to Android's KGSL kernel driver directly, and Mesa's EGL with
 # Zink for OpenGL on top of Turnip. Run on Linux (WSL is fine). Needs: gcc-aarch64-linux-gnu
-# g++-aarch64-linux-gnu cmake ninja-build meson (>= 1.5) gpg python3-mako python3-yaml, and the output of ../glibc/build.sh and ../wayland/build.sh.
+# g++-aarch64-linux-gnu cmake ninja-build meson (>= 1.5) gpg python3-mako python3-yaml, and the
+# output of ../glibc/build.sh and ../wayland/build.sh.
 set -euo pipefail
 
 zlib_version=1.4
