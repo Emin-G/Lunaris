@@ -34,9 +34,9 @@
     },
     "runtimes": {
       "type": "array",
-      "items": { "enum": ["d3dx9_43", "d3dcompiler_43", "webview2"] },
+      "items": { "enum": ["d3dx9_43", "d3dcompiler_43", "webview2", "mojang-java"] },
       "uniqueItems": true,
-      "description": "Microsoft runtimes the program needs (DLLs, or the WebView2 runtime); Lunaris fetches them from Microsoft."
+      "description": "Runtimes the program needs: Microsoft DLLs, the WebView2 runtime, or Mojang's ARM64 Java for Minecraft's profiles. Lunaris fetches them from their makers."
     }
   },
   "$defs": {

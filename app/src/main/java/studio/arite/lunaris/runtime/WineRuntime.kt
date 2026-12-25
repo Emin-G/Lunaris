@@ -172,8 +172,11 @@ object WineRuntime {
                 onStage(Stage.Preparing)
                 val webView2 = getsWebView2(app, programId, exe, runtimes)
                 val webView2Folder = if (webView2) WebView2.install(app, webView2Build, onTask) else null
-                prepare(app, prefix, scale, mapped, runtimes - WebView2.ID, webView2Folder, onTask)
+                prepare(app, prefix, scale, mapped, runtimes - WebView2.ID - MojangJava.ID, webView2Folder, onTask)
                 MsRuntimes.install(app, runtimes, prefix, onTask)
+                if (MojangJava.ID in runtimes) {
+                    runCatching { MojangJava.tune(app, prefix, onTask) }.onFailure { Log.w(TAG, "cannot tune Minecraft's Java", it) }
+                }
                 onTask(null)
                 onStage(Stage.Starting)
                 val process = start(app, Paths(app).wine, command, prefix, folder)
