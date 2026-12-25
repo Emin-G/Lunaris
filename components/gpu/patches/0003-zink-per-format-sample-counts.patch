@@ -1,0 +1,50 @@
+Take Zink's multisample support from the per-format image query alone. Vulkan's device limits
+list only the sample counts every format supports, and Turnip leaves 8x out of them because
+128-bit formats lack it, so OpenGL lost 8x on a7xx and wined3d's Direct3D 11 reported no MSAA
+at all, which Chromium's ANGLE can't run without.
+
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -1400,39 +1400,9 @@
+       VkSampleCountFlagBits sample_mask = vk_sample_count_flags(sample_count);
+       if (!sample_mask)
+          return false;
+-      const struct util_format_description *desc = util_format_description(format);
+-      if (util_format_is_depth_or_stencil(format)) {
+-         if (util_format_has_depth(desc)) {
+-            if (bind & PIPE_BIND_DEPTH_STENCIL &&
+-                (screen->info.props.limits.framebufferDepthSampleCounts & sample_mask) != sample_mask)
+-               return false;
+-            if (bind & PIPE_BIND_SAMPLER_VIEW &&
+-                (screen->info.props.limits.sampledImageDepthSampleCounts & sample_mask) != sample_mask)
+-               return false;
+-         }
+-         if (util_format_has_stencil(desc)) {
+-            if (bind & PIPE_BIND_DEPTH_STENCIL &&
+-                (screen->info.props.limits.framebufferStencilSampleCounts & sample_mask) != sample_mask)
+-               return false;
+-            if (bind & PIPE_BIND_SAMPLER_VIEW &&
+-                (screen->info.props.limits.sampledImageStencilSampleCounts & sample_mask) != sample_mask)
+-               return false;
+-         }
+-      } else if (util_format_is_pure_integer(format)) {
+-         if (bind & PIPE_BIND_RENDER_TARGET &&
+-             !(screen->info.props.limits.framebufferColorSampleCounts & sample_mask))
+-            return false;
+-         if (bind & PIPE_BIND_SAMPLER_VIEW &&
+-             !(screen->info.props.limits.sampledImageIntegerSampleCounts & sample_mask))
+-            return false;
+-      } else {
+-         if (bind & PIPE_BIND_RENDER_TARGET &&
+-             !(screen->info.props.limits.framebufferColorSampleCounts & sample_mask))
+-            return false;
+-         if (bind & PIPE_BIND_SAMPLER_VIEW &&
+-             !(screen->info.props.limits.sampledImageColorSampleCounts & sample_mask))
+-            return false;
+-      }
++      /* The device limits only list the sample counts every format supports; the image format
++       * query below answers for this format, so a7xx keeps 8x MSAA on all but 128-bit formats.
++       */
+       if (bind & PIPE_BIND_SHADER_IMAGE) {
+           if (!(screen->info.props.limits.storageImageSampleCounts & sample_mask))
+              return false;
